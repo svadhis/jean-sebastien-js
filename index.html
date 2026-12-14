@@ -45,6 +45,7 @@
     <canvas id="scene" width="420" height="240" aria-label="Simulation interactive en pixel art du fonctionnement monothread et asynchrone de JavaScript"></canvas>
   </main>
 
+  <script src="livecode.js"></script>
   <script>
     (() => {
       'use strict';
@@ -1999,14 +2000,8 @@
         } else if (hit === 'catalogue') {
           enqueueUserRequest('catalogue', vx, vy);
         } else if (hit === 'burger') {
-          if (isUiFrozen()) {
-            SFX.blocked();
-            state.phoneFreezeShake = 0.35;
-            state.phoneFreezeFlash = 0.7;
-            addPopup(vx, vy - 4, 'FIGÉ !', '#ff6b6b', 0.85);
-          } else {
-            state.burgerWiggle = 0.25;
-            SFX.click();
+          if (typeof livecode === 'function') {
+            livecode();
           }
         }
       });
