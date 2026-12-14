@@ -340,8 +340,12 @@
         jsDesk: { x: 202, y: 152 },
         switchPos: { x: 248, y: 154 },
         emp1DeskMode2: { x: 292, y: 152 },
-        emp1DeskMode3: { x: 276, y: 152 },
-        emp2DeskMode3: { x: 304, y: 152 },
+        empMode3Seats: [
+          { x: 264, y: 152 },
+          { x: 280, y: 152 },
+          { x: 296, y: 152 },
+          { x: 312, y: 152 }
+        ],
         projector: { x: 167, y: 168 },
         copier: { x: 342, y: 164 },
         cabinetReg: { x: 379, y: 168 },
@@ -350,7 +354,7 @@
 
       const WALK_SPEED = 78;
 
-      function createCharacter(id, name, homeX, homeY, laneY, palette) {
+      function createCharacter(id, name, homeX, homeY, laneY, palette, bobPhase = 0) {
         return {
           id,
           name,
@@ -359,6 +363,7 @@
           homeX,
           homeY,
           laneY,
+          bobPhase,
           facing: -1,
           sitting: true,
           state: 'idle',
@@ -407,12 +412,31 @@
           shoes: '#1c1a26',
           glasses: false,
           curly: true
+        },
+        emp3: {
+          hair: '#c99642',
+          skin: '#f2c49e',
+          shirt: '#8466d6',
+          tie: null,
+          pants: '#32384f',
+          shoes: '#1f1c29',
+          glasses: true
+        },
+        emp4: {
+          hair: '#2b222e',
+          skin: '#c98c64',
+          shirt: '#d96295',
+          tie: null,
+          pants: '#2d3f5e',
+          shoes: '#1c1a26',
+          glasses: false,
+          ponytail: true
         }
       };
 
       let nextTaskId = 1;
       const state = {
-        mode: 1, // 1: Seul, 2: 1 Employé, 3: 2 Employés
+        mode: 1, // 1: Seul, 2: 1 Employé, 3: 4 Employés
         time: 0,
         darkMode: false,
         subscribers: 0,
@@ -438,6 +462,7 @@
         jsQueue: [],
         workerQueue: [],
         activeTasks: [],
+        nextWorkerIdx: 0,
 
         js: null,
         employees: [],
@@ -447,17 +472,22 @@
       };
 
       function initCharactersForMode(mode) {
-        state.js = createCharacter('js', 'Jean-Sébastien', STATIONS.jsDesk.x, STATIONS.jsDesk.y, 177, PALETTES.js);
+        state.js = createCharacter('js', 'Jean-Sébastien', STATIONS.jsDesk.x, STATIONS.jsDesk.y, 176, PALETTES.js, 0);
         state.employees = [];
         if (mode === 2) {
           state.employees.push(
-            createCharacter('emp1', 'Employé 1', STATIONS.emp1DeskMode2.x, STATIONS.emp1DeskMode2.y, 186, PALETTES.emp1)
+            createCharacter('emp1', 'Employé 1', STATIONS.emp1DeskMode2.x, STATIONS.emp1DeskMode2.y, 186, PALETTES.emp1, 1.7)
           );
         } else if (mode === 3) {
-          state.employees.push(
-            createCharacter('emp1', 'Employé 1', STATIONS.emp1DeskMode3.x, STATIONS.emp1DeskMode3.y, 185, PALETTES.emp1),
-            createCharacter('emp2', 'Employé 2', STATIONS.emp2DeskMode3.x, STATIONS.emp2DeskMode3.y, 193, PALETTES.emp2)
-          );
+          const seats = STATIONS.empMode3Seats;
+          const palettes = [PALETTES.emp1, PALETTES.emp2, PALETTES.emp3, PALETTES.emp4];
+          const lanes = [182, 187, 192, 197];
+          const phases = [1.1, 2.4, 3.8, 5.2];
+          for (let i = 0; i < 4; i++) {
+            state.employees.push(
+              createCharacter(`emp${i + 1}`, `Employé ${i + 1}`, seats[i].x, seats[i].y, lanes[i], palettes[i], phases[i])
+            );
+          }
         }
       }
 
@@ -483,6 +513,7 @@
         state.jsQueue = [];
         state.workerQueue = [];
         state.activeTasks = [];
+        state.nextWorkerIdx = 0;
         state.packets = [];
         state.popups = [];
         initCharactersForMode(state.mode);
@@ -494,13 +525,13 @@
         SFX.click();
       }
 
-      // TRUE ONLY when Jean-Sébastien (Main Thread) is busy doing synchronous work!
-      // While frozen: NO clicks on the phone are recorded at all.
+      // TRUE ONLY when Jean-Sébastien (Main Thread) is busy doing synchronous blocking work!
       function isUiFrozen() {
         return Boolean(
           state.js &&
           state.js.state === 'working' &&
           state.js.currentTask &&
+          !state.js.currentTask._delegating &&
           (state.js.currentTask.type === 'subscribe' || state.js.currentTask.type === 'catalogue')
         );
       }
@@ -715,27 +746,15 @@
       // 7. REQUEST SUBMISSION & DISPATCHER
       // ============================================================
       function enqueueUserRequest(type, clickVx, clickVy) {
-        // STRICT DIFFERENCE #1:
-        // If Jean-Sébastien (Main Thread) is busy on a blocking task -> UI IS FROZEN!
-        // We DO NOT record ANY request at all (nothing queued, no cable packet, nothing on wall display).
-        if (isUiFrozen()) {
-          SFX.blocked();
-          state.phoneFreezeShake = 0.35;
-          state.phoneFreezeFlash = 0.7;
-          addPopup(clickVx || 68, (clickVy || 86) - 4, 'FIGÉ !', '#ff6b6b', 0.85);
-          return;
-        }
-
         // Prevent runaway spam
-        if (state.activeTasks.length >= 6) {
+        if (state.activeTasks.length >= 10) {
           SFX.blocked();
           addPopup(clickVx || 68, clickVy || 90, 'FILE PLEINE', '#ff7a70', 0.8);
           return;
         }
 
-        // STRICT DIFFERENCE #2:
-        // Jean-Sébastien is available (even if an employee is currently busy in Mode 2/3)
-        // -> The request IS recorded immediately and queued to run right after!
+        // Requests always accumulate in the queue (even in Mode 1 while JS is busy)
+        // and are handled by Jean-Sébastien as soon as he returns to his desk.
         SFX.click();
         const task = {
           id: nextTaskId++,
@@ -771,43 +790,26 @@
         }
 
         // 2. Dispatch Employee worker queue (Mode 2 & 3)
+        // Employees are not assigned to a specific task type: any available employee takes the next request.
         if (state.employees.length > 0 && state.workerQueue.length > 0) {
-          let assigned = true;
-          while (assigned && state.workerQueue.length > 0) {
-            assigned = false;
-            const idleEmps = state.employees.filter(e => e.state === 'idle');
-            if (idleEmps.length === 0) break;
-
+          while (state.workerQueue.length > 0) {
             let chosenEmp = null;
-            let chosenTaskIdx = -1;
-
-            if (state.mode === 3) {
-              for (let i = 0; i < state.workerQueue.length; i++) {
-                const t = state.workerQueue[i];
-                const prefId = t.type === 'subscribe' ? 'emp1' : 'emp2';
-                const prefEmp = idleEmps.find(e => e.id === prefId);
-                if (prefEmp) {
-                  chosenEmp = prefEmp;
-                  chosenTaskIdx = i;
-                  break;
-                }
+            for (let offset = 0; offset < state.employees.length; offset++) {
+              const idx = (state.nextWorkerIdx + offset) % state.employees.length;
+              if (state.employees[idx].state === 'idle') {
+                chosenEmp = state.employees[idx];
+                state.nextWorkerIdx = (idx + 1) % state.employees.length;
+                break;
               }
             }
+            if (!chosenEmp) break;
 
-            if (!chosenEmp) {
-              chosenEmp = idleEmps[0];
-              chosenTaskIdx = 0;
-            }
-
-            if (chosenEmp && chosenTaskIdx !== -1) {
-              const task = state.workerQueue.splice(chosenTaskIdx, 1)[0];
-              chosenEmp.speech = { text: 'OK !', color: '#ffe58f', timer: 0.45 };
-              const steps = task.type === 'subscribe'
-                ? buildSubscribeTaskSteps(true)
-                : buildCatalogueTaskSteps();
-              startCharacterSteps(chosenEmp, task, steps);
-              assigned = true;
-            }
+            const task = state.workerQueue.shift();
+            chosenEmp.speech = { text: 'OK !', color: '#ffe58f', timer: 0.45 };
+            const steps = task.type === 'subscribe'
+              ? buildSubscribeTaskSteps(true)
+              : buildCatalogueTaskSteps();
+            startCharacterSteps(chosenEmp, task, steps);
           }
         }
       }
@@ -1234,7 +1236,9 @@
           // Frozen pill banner at bottom of screen
           px(sx + 6, sy + sh - 16, sw - 12, 13, '#1b2638');
           px(sx + 7, sy + sh - 15, sw - 14, 11, '#c93844');
-          drawText('UI FIGÉE', sx + sw / 2, sy + sh - 12, '#fff5f5', FONT_4X6, 'center');
+          const jsQ = state.jsQueue.length;
+          const frozenLabel = jsQ > 0 ? `UI FIGÉE (+${jsQ})` : 'UI FIGÉE';
+          drawText(frozenLabel, sx + sw / 2, sy + sh - 12, '#fff5f5', FONT_4X6, 'center');
         } else if (empWorking) {
           // Subtle non-blocking green/cyan activity pill at very bottom (UI stays 100% live!)
           const pulse = Math.floor(state.time * 4) % 2 === 0;
@@ -1465,7 +1469,7 @@
           const shown = state.activeTasks.slice(0, 3);
           for (let i = 0; i < shown.length; i++) {
             const t = shown[i];
-            const ly = wy + 17 + i * 11;
+            const ly = wy + 15 + i * 10;
             const isRunning = t.status === 'running';
             const prefix = isRunning ? '▸' : '•';
             const label = t.type === 'theme'
@@ -1479,16 +1483,14 @@
                 ? '#ff8585'
                 : '#7ec2ff';
             if (isRunning) {
-              px(wx + 3, ly - 1, ww - 6, 9, 'rgba(255,255,255,0.08)');
+              px(wx + 3, ly - 1, ww - 6, 8, 'rgba(255,255,255,0.08)');
             }
             drawText(`${prefix} ${label}`, wx + 5, ly + 1, col, FONT_4X6, 'left');
             if (!isRunning) {
               drawText('...', wx + ww - 5, ly + 1, '#9ab0c4', FONT_4X6, 'right');
             }
           }
-          if (frozen) {
-            drawText('BLOQUÉ', wx + ww / 2, wy + 38, '#ff7a7a', FONT_4X6, 'center');
-          } else if (state.activeTasks.length > 3) {
+          if (state.activeTasks.length > 3) {
             drawText(`+${state.activeTasks.length - 3} FILE`, wx + ww - 5, wy + wh - 8, '#ffd966', FONT_4X6, 'right');
           }
         }
@@ -1641,8 +1643,36 @@
         if (state.mode === 2) {
           drawMiniDesk(STATIONS.emp1DeskMode2.x, '#4cd4a0', 'E1', state.workerQueue.length);
         } else if (state.mode === 3) {
-          drawMiniDesk(STATIONS.emp1DeskMode3.x, '#4cd4a0', 'E1', 0);
-          drawMiniDesk(STATIONS.emp2DeskMode3.x, '#f2a944', 'E2', state.workerQueue.length);
+          const dx = 257;
+          const dy = 146;
+          const tableW = 62;
+          const midX = dx + tableW / 2;
+
+          // 4 shared chairs behind the common table
+          for (const seat of STATIONS.empMode3Seats) {
+            px(seat.x - 4, dy - 6, 8, 8, '#363b52');
+            px(seat.x - 3, dy - 5, 6, 6, '#4c5373');
+          }
+
+          // Shared table body & tabletop
+          px(dx - 1, dy + 22, tableW + 2, 4, 'rgba(0,0,0,0.25)');
+          const topCol = dark ? '#594745' : '#b88656';
+          const frontCol = dark ? '#3e3338' : '#91643c';
+          drawPixelBox(dx, dy + 4, tableW, 18, frontCol, '#241d2b', topCol, '#2e242c');
+          drawPixelBox(dx - 1, dy, tableW + 2, 5, topCol, '#241d2b', dark ? '#755f5c' : '#d6a574');
+
+          // Single shared team plaque (no individual role/station assignment)
+          px(midX - 19, dy + 8, 38, 11, '#221e2e');
+          px(midX - 18, dy + 9, 36, 9, '#6fd4b8');
+          drawText('ÉQUIPE', midX, dy + 11, '#191724', FONT_4X6, 'center');
+
+          // Shared queue tray on the right corner when tasks are waiting
+          if (state.workerQueue.length > 0) {
+            px(dx + tableW - 8, dy - 3, 6, 3, '#3c4054');
+            for (let q = 0; q < Math.min(state.workerQueue.length, 4); q++) {
+              px(dx + tableW - 7, dy - 5 - q * 2, 4, 2, '#fff9e6');
+            }
+          }
         }
       }
 
@@ -1734,7 +1764,7 @@
           char.steps[char.stepIndex]?.kind === 'returnHome'
         );
 
-        const idleBob = !walking ? (Math.sin(state.time * 3.2 + (char.id === 'js' ? 0 : 1.7)) > 0.65 ? 1 : 0) : 0;
+        const idleBob = !walking ? (Math.sin(state.time * 3.2 + (char.bobPhase || 0)) > 0.65 ? 1 : 0) : 0;
         const walkStep = walking ? Math.floor(char.walkPhase) % 4 : 0;
         const walkBob = walking && (walkStep === 1 || walkStep === 3) ? -1 : 0;
         const yOff = idleBob + walkBob;
@@ -1954,11 +1984,8 @@
         const hit = getInteractiveHit(vx, vy);
         state.hoveredHit = hit;
 
-        const frozen = isUiFrozen();
         if (isFloorBtnId(hit)) {
           canvas.style.cursor = 'pointer';
-        } else if (vx >= 14 && vx <= 122 && vy >= 21 && vy <= 219 && frozen) {
-          canvas.style.cursor = 'not-allowed';
         } else if (hit && hit !== 'burger') {
           canvas.style.cursor = 'pointer';
         } else {
