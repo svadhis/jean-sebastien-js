@@ -1,0 +1,2036 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jean-Sébastien.js</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%231f1c2e'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23f2b63d'/%3E%3Crect x='5' y='5' width='6' height='6' fill='%231f1c2e'/%3E%3Crect x='7' y='7' width='2' height='2' fill='%23f2b63d'/%3E%3C/svg%3E" />
+  <meta name="description" content="Simulation pixel art illustrant le fonctionnement monothread et asynchrone de JavaScript." />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #171522;
+      user-select: none;
+    }
+
+    .stage-viewport {
+      position: relative;
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      background: #171522;
+    }
+
+    #scene {
+      position: absolute;
+      display: block;
+      image-rendering: -moz-crisp-edges;
+      image-rendering: -webkit-crisp-edges;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      touch-action: manipulation;
+    }
+  </style>
+</head>
+<body>
+  <main id="stage" class="stage-viewport">
+    <canvas id="scene" width="420" height="240" aria-label="Simulation interactive en pixel art du fonctionnement monothread et asynchrone de JavaScript"></canvas>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // 1. VIRTUAL RESOLUTION & LAYOUT CONSTANTS
+      // ============================================================
+      const VW = 420;
+      const VH = 240;
+      const PHONE_ZONE_W = 136; // Always kept 100% visible horizontally
+
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.imageSmoothingEnabled = false;
+      const stageEl = document.getElementById('stage');
+
+      // ============================================================
+      // 2. SUBTLE RETRO 8-BIT WEB AUDIO SYNTHESIZER
+      // ============================================================
+      let audioCtx = null;
+
+      function ensureAudio() {
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          audioCtx = new AC();
+        }
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function playTone(freq, duration, type = 'square', gainVal = 0.045, delay = 0) {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime + delay;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(gainVal, now);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.01);
+      }
+
+      const SFX = {
+        click() {
+          playTone(540, 0.05, 'square', 0.04);
+          playTone(760, 0.055, 'square', 0.035, 0.04);
+        },
+        blocked() {
+          playTone(155, 0.09, 'sawtooth', 0.05);
+          playTone(120, 0.12, 'sawtooth', 0.05, 0.08);
+        },
+        lightSwitch(isDark) {
+          playTone(isDark ? 360 : 620, 0.045, 'square', 0.05);
+          playTone(isDark ? 240 : 880, 0.05, 'triangle', 0.045, 0.035);
+        },
+        delegate() {
+          playTone(620, 0.045, 'triangle', 0.04);
+          playTone(840, 0.065, 'triangle', 0.04, 0.045);
+        },
+        writeTick() {
+          playTone(300 + Math.random() * 140, 0.025, 'triangle', 0.022);
+        },
+        copier() {
+          playTone(220, 0.08, 'sawtooth', 0.022);
+          playTone(330, 0.08, 'sawtooth', 0.02, 0.09);
+        },
+        success() {
+          playTone(523.25, 0.08, 'square', 0.04, 0);
+          playTone(659.25, 0.08, 'square', 0.04, 0.07);
+          playTone(783.99, 0.13, 'square', 0.04, 0.14);
+        },
+        projector() {
+          playTone(440, 0.07, 'triangle', 0.04, 0);
+          playTone(660, 0.09, 'triangle', 0.04, 0.06);
+          playTone(880, 0.16, 'square', 0.035, 0.13);
+        }
+      };
+
+      // ============================================================
+      // 3. CRISP PIXEL BITMAP FONTS (4x6 compact & 5x7 bold)
+      // ============================================================
+      const FONT_4X6 = {
+        'A': ['0110','1001','1111','1001','1001','0000'],
+        'B': ['1110','1001','1110','1001','1110','0000'],
+        'C': ['0111','1000','1000','1000','0111','0000'],
+        'D': ['1110','1001','1001','1001','1110','0000'],
+        'E': ['1111','1000','1110','1000','1111','0000'],
+        'F': ['1111','1000','1110','1000','1000','0000'],
+        'G': ['0111','1000','1011','1001','0111','0000'],
+        'H': ['1001','1001','1111','1001','1001','0000'],
+        'I': ['1110','0100','0100','0100','1110','0000'],
+        'J': ['0011','0001','0001','1001','0110','0000'],
+        'K': ['1001','1010','1100','1010','1001','0000'],
+        'L': ['1000','1000','1000','1000','1111','0000'],
+        'M': ['1001','1111','1111','1001','1001','0000'],
+        'N': ['1001','1101','1011','1001','1001','0000'],
+        'O': ['0110','1001','1001','1001','0110','0000'],
+        'P': ['1110','1001','1110','1000','1000','0000'],
+        'Q': ['0110','1001','1001','1010','0101','0000'],
+        'R': ['1110','1001','1110','1010','1001','0000'],
+        'S': ['0111','1000','0110','0001','1110','0000'],
+        'T': ['1110','0100','0100','0100','0100','0000'],
+        'U': ['1001','1001','1001','1001','0110','0000'],
+        'V': ['1001','1001','1001','0110','0110','0000'],
+        'W': ['1001','1001','1111','1111','1001','0000'],
+        'X': ['1001','0110','0110','1001','1001','0000'],
+        'Y': ['1001','1001','0110','0100','0100','0000'],
+        'Z': ['1111','0010','0100','1000','1111','0000'],
+        '0': ['0110','1011','1101','1001','0110','0000'],
+        '1': ['0100','1100','0100','0100','1110','0000'],
+        '2': ['1110','0001','0110','1000','1111','0000'],
+        '3': ['1110','0001','0110','0001','1110','0000'],
+        '4': ['1001','1001','1111','0001','0001','0000'],
+        '5': ['1111','1000','1110','0001','1110','0000'],
+        '6': ['0111','1000','1110','1001','0110','0000'],
+        '7': ['1111','0001','0010','0100','0100','0000'],
+        '8': ['0110','1001','0110','1001','0110','0000'],
+        '9': ['0110','1001','0111','0001','1110','0000'],
+        'É': ['1111','1000','1110','1000','1111','0000'],
+        'È': ['1111','1000','1110','1000','1111','0000'],
+        'Ê': ['1111','1000','1110','1000','1111','0000'],
+        'À': ['0110','1001','1111','1001','1001','0000'],
+        'Ç': ['0111','1000','1000','1000','0111','0100'],
+        'Ô': ['0110','1001','1001','1001','0110','0000'],
+        'Î': ['1110','0100','0100','0100','1110','0000'],
+        'Ù': ['1001','1001','1001','1001','0110','0000'],
+        ' ': ['0000','0000','0000','0000','0000','0000'],
+        '.': ['0000','0000','0000','0000','0100','0000'],
+        ',': ['0000','0000','0000','0100','0100','1000'],
+        ':': ['0000','0100','0000','0100','0000','0000'],
+        '!': ['0100','0100','0100','0000','0100','0000'],
+        '?': ['1110','0001','0110','0000','0100','0000'],
+        "'": ['0100','0100','0000','0000','0000','0000'],
+        '-': ['0000','0000','1110','0000','0000','0000'],
+        '+': ['0000','0100','1110','0100','0000','0000'],
+        '/': ['0001','0010','0100','1000','0000','0000'],
+        '(': ['0010','0100','0100','0100','0010','0000'],
+        ')': ['0100','0010','0010','0010','0100','0000'],
+        '#': ['0101','1111','0101','1111','0101','0000'],
+        '€': ['0011','0100','1110','0100','0011','0000'],
+        '✓': ['0000','0001','0010','1010','0100','0000'],
+        '→': ['0000','0010','1111','0010','0000','0000'],
+        '▸': ['1000','1100','1110','1100','1000','0000'],
+        '•': ['0000','0110','0110','0000','0000','0000'],
+        '×': ['0000','1001','0110','1001','0000','0000']
+      };
+
+      const ACCENT_4X6 = {
+        'É': [[2, -2], [1, -1]],
+        'È': [[1, -2], [2, -1]],
+        'À': [[1, -2], [2, -1]],
+        'Ù': [[1, -2], [2, -1]],
+        'Ê': [[1, -2], [2, -2], [0, -1], [3, -1]],
+        'Ô': [[1, -2], [2, -2], [0, -1], [3, -1]],
+        'Î': [[1, -2], [0, -1], [2, -1]]
+      };
+
+      const FONT_5X7 = {
+        'A': ['01110','10001','10001','11111','10001','10001','10001'],
+        'B': ['11110','10001','10001','11110','10001','10001','11110'],
+        'C': ['01111','10000','10000','10000','10000','10000','01111'],
+        'D': ['11110','10001','10001','10001','10001','10001','11110'],
+        'E': ['11111','10000','10000','11110','10000','10000','11111'],
+        'F': ['11111','10000','10000','11110','10000','10000','10000'],
+        'G': ['01111','10000','10000','10111','10001','10001','01111'],
+        'H': ['10001','10001','10001','11111','10001','10001','10001'],
+        'I': ['01110','00100','00100','00100','00100','00100','01110'],
+        'J': ['00111','00010','00010','00010','10010','10010','01100'],
+        'K': ['10001','10010','10100','11000','10100','10010','10001'],
+        'L': ['10000','10000','10000','10000','10000','10000','11111'],
+        'M': ['10001','11011','10101','10101','10001','10001','10001'],
+        'N': ['10001','11001','10101','10011','10001','10001','10001'],
+        'O': ['01110','10001','10001','10001','10001','10001','01110'],
+        'P': ['11110','10001','10001','11110','10000','10000','10000'],
+        'Q': ['01110','10001','10001','10001','10101','10010','01101'],
+        'R': ['11110','10001','10001','11110','10100','10010','10001'],
+        'S': ['01111','10000','10000','01110','00001','00001','11110'],
+        'T': ['11111','00100','00100','00100','00100','00100','00100'],
+        'U': ['10001','10001','10001','10001','10001','10001','01110'],
+        'V': ['10001','10001','10001','10001','10001','01010','00100'],
+        'W': ['10001','10001','10001','10101','10101','11011','10001'],
+        'X': ['10001','10001','01010','00100','01010','10001','10001'],
+        'Y': ['10001','10001','01010','00100','00100','00100','00100'],
+        'Z': ['11111','00001','00010','00100','01000','10000','11111'],
+        '0': ['01110','10011','10101','10101','11001','10001','01110'],
+        '1': ['00100','01100','00100','00100','00100','00100','01110'],
+        '2': ['01110','10001','00001','00110','01000','10000','11111'],
+        '3': ['11110','00001','00001','01110','00001','00001','11110'],
+        '4': ['00010','00110','01010','10010','11111','00010','00010'],
+        '5': ['11111','10000','11110','00001','00001','10001','01110'],
+        '6': ['01110','10000','11110','10001','10001','10001','01110'],
+        '7': ['11111','00001','00010','00100','01000','01000','01000'],
+        '8': ['01110','10001','10001','01110','10001','10001','01110'],
+        '9': ['01110','10001','10001','01111','00001','00001','01110'],
+        'É': ['00010','00100','11111','10000','11110','10000','11111'],
+        'È': ['01000','00100','11111','10000','11110','10000','11111'],
+        'À': ['01000','00100','01110','10001','11111','10001','10001'],
+        'Ç': ['01111','10000','10000','10000','01111','00100','01000'],
+        ' ': ['00000','00000','00000','00000','00000','00000','00000'],
+        "'": ['00100','00100','01000','00000','00000','00000','00000'],
+        '!': ['00100','00100','00100','00100','00100','00000','00100'],
+        '.': ['00000','00000','00000','00000','00000','00100','00100'],
+        '-': ['00000','00000','00000','11110','00000','00000','00000'],
+        ':': ['00000','00100','00000','00000','00100','00000','00000']
+      };
+
+      function measureText(text, font = FONT_4X6, scale = 1) {
+        const str = String(text).toUpperCase();
+        if (!str.length) return 0;
+        const cw = font === FONT_5X7 ? 5 : 4;
+        return (str.length * (cw + 1) - 1) * scale;
+      }
+
+      function drawText(text, x, y, color, font = FONT_4X6, align = 'left', scale = 1) {
+        const str = String(text).toUpperCase();
+        const cw = font === FONT_5X7 ? 5 : 4;
+        const step = (cw + 1) * scale;
+        const totalW = measureText(str, font, scale);
+        let dx = Math.round(x);
+        if (align === 'center') dx = Math.round(x - totalW / 2);
+        else if (align === 'right') dx = Math.round(x - totalW);
+        const dy = Math.round(y);
+
+        ctx.fillStyle = color;
+        for (let i = 0; i < str.length; i++) {
+          const ch = str[i];
+          const glyph = font[ch] || font[' '];
+          for (let r = 0; r < glyph.length; r++) {
+            const row = glyph[r];
+            for (let c = 0; c < row.length; c++) {
+              if (row[c] === '1') {
+                ctx.fillRect(dx + i * step + c * scale, dy + r * scale, scale, scale);
+              }
+            }
+          }
+          if (font === FONT_4X6 && ACCENT_4X6[ch]) {
+            for (const [ac, ar] of ACCENT_4X6[ch]) {
+              ctx.fillRect(dx + i * step + ac * scale, dy + ar * scale, scale, scale);
+            }
+          }
+        }
+      }
+
+      // ============================================================
+      // 4. CATALOGUE EDITIONS & INTERACTIVE HITBOXES
+      // ============================================================
+      const CATALOGUE_EDITIONS = [
+        [
+          { icon: 'coffee', name: 'CAFÉ 8-BIT', price: '4€' },
+          { icon: 'disk', name: 'DISQUETTE', price: '9€' },
+          { icon: 'pad', name: 'MANETTE', price: '29€' }
+        ],
+        [
+          { icon: 'tape', name: 'CASSETTE', price: '6€' },
+          { icon: 'lamp', name: 'LAMPE PIX', price: '15€' },
+          { icon: 'pad', name: 'CLAVIER', price: '45€' }
+        ],
+        [
+          { icon: 'disk', name: 'CARTOUCHE', price: '19€' },
+          { icon: 'coffee', name: 'MUG JS', price: '12€' },
+          { icon: 'lamp', name: 'ÉCRAN CRT', price: '89€' }
+        ]
+      ];
+
+      // Phone UI clickable hitboxes in virtual coordinates
+      const UI_RECTS = {
+        burger: { x: 17, y: 24, w: 14, h: 12 },
+        theme: { x: 33, y: 23, w: 17, h: 14 },
+        subscribe: { x: 20, y: 78, w: 96, h: 24 },
+        catalogue: { x: 20, y: 108, w: 96, h: 24 }
+      };
+
+      // Office floor control buttons: 1 - 2 - 3 - RESET
+      const FLOOR_BTNS = [
+        { id: 'mode1', label: '1', x: 204, y: 209, w: 24, h: 17, mode: 1 },
+        { id: 'mode2', label: '2', x: 234, y: 209, w: 24, h: 17, mode: 2 },
+        { id: 'mode3', label: '3', x: 264, y: 209, w: 24, h: 17, mode: 3 },
+        { id: 'reset', label: 'RESET', x: 304, y: 209, w: 50, h: 17, action: 'reset' }
+      ];
+
+      // ============================================================
+      // 5. SIMULATION STATE & TASK ENGINE
+      // ============================================================
+      const STATIONS = {
+        jsDesk: { x: 202, y: 152 },
+        switchPos: { x: 248, y: 154 },
+        emp1DeskMode2: { x: 292, y: 152 },
+        emp1DeskMode3: { x: 276, y: 152 },
+        emp2DeskMode3: { x: 304, y: 152 },
+        projector: { x: 167, y: 168 },
+        copier: { x: 342, y: 164 },
+        cabinetReg: { x: 379, y: 168 },
+        cabinetCat: { x: 398, y: 162 }
+      };
+
+      const WALK_SPEED = 78;
+
+      function createCharacter(id, name, homeX, homeY, laneY, palette) {
+        return {
+          id,
+          name,
+          x: homeX,
+          y: homeY,
+          homeX,
+          homeY,
+          laneY,
+          facing: -1,
+          sitting: true,
+          state: 'idle',
+          palette,
+          carry: null,
+          currentTask: null,
+          stepIndex: 0,
+          stepTimer: 0,
+          stepDuration: 0,
+          steps: [],
+          walkPhase: 0,
+          blinkTimer: 1.5 + Math.random() * 2.5,
+          isBlinking: false,
+          armRaise: 0,
+          speech: null,
+          progress: null
+        };
+      }
+
+      const PALETTES = {
+        js: {
+          hair: '#5a3a28',
+          skin: '#f4c6a0',
+          shirt: '#eef4fa',
+          tie: '#d94e4e',
+          pants: '#2d374e',
+          shoes: '#1e1b29',
+          glasses: true
+        },
+        emp1: {
+          hair: '#3b2824',
+          skin: '#e8b38b',
+          shirt: '#2ea87e',
+          tie: null,
+          pants: '#585068',
+          shoes: '#221e2e',
+          glasses: false,
+          ponytail: true
+        },
+        emp2: {
+          hair: '#24202e',
+          skin: '#f0be96',
+          shirt: '#e39236',
+          tie: null,
+          pants: '#2d3f5e',
+          shoes: '#1c1a26',
+          glasses: false,
+          curly: true
+        }
+      };
+
+      let nextTaskId = 1;
+      const state = {
+        mode: 1, // 1: Seul, 2: 1 Employé, 3: 2 Employés
+        time: 0,
+        darkMode: false,
+        subscribers: 0,
+        catalogueEdition: 0,
+        projectorHasCopy: false,
+        projectorBeamFlash: 0,
+        registerOnShelf: true,
+        catalogueOnShelf: true,
+        copierActive: false,
+        copierScanPos: 0,
+        copierPaperOut: 0,
+        wallFlash: 0,
+        lightFlash: 0,
+        switchAnimTimer: 0,
+        phoneSubToast: 0,
+        phoneCatFlash: 0,
+        phoneFreezeShake: 0,
+        phoneFreezeFlash: 0,
+        burgerWiggle: 0,
+        pressedHit: null,
+        hoveredHit: null,
+
+        jsQueue: [],
+        workerQueue: [],
+        activeTasks: [],
+
+        js: null,
+        employees: [],
+
+        packets: [],
+        popups: []
+      };
+
+      function initCharactersForMode(mode) {
+        state.js = createCharacter('js', 'Jean-Sébastien', STATIONS.jsDesk.x, STATIONS.jsDesk.y, 177, PALETTES.js);
+        state.employees = [];
+        if (mode === 2) {
+          state.employees.push(
+            createCharacter('emp1', 'Employé 1', STATIONS.emp1DeskMode2.x, STATIONS.emp1DeskMode2.y, 186, PALETTES.emp1)
+          );
+        } else if (mode === 3) {
+          state.employees.push(
+            createCharacter('emp1', 'Employé 1', STATIONS.emp1DeskMode3.x, STATIONS.emp1DeskMode3.y, 185, PALETTES.emp1),
+            createCharacter('emp2', 'Employé 2', STATIONS.emp2DeskMode3.x, STATIONS.emp2DeskMode3.y, 193, PALETTES.emp2)
+          );
+        }
+      }
+
+      function resetSimulation(keepMode = true) {
+        if (!keepMode) state.mode = 1;
+        state.darkMode = false;
+        state.subscribers = 0;
+        state.catalogueEdition = 0;
+        state.projectorHasCopy = false;
+        state.projectorBeamFlash = 0;
+        state.registerOnShelf = true;
+        state.catalogueOnShelf = true;
+        state.copierActive = false;
+        state.copierScanPos = 0;
+        state.copierPaperOut = 0;
+        state.wallFlash = 0;
+        state.lightFlash = 0;
+        state.switchAnimTimer = 0;
+        state.phoneSubToast = 0;
+        state.phoneCatFlash = 0;
+        state.phoneFreezeShake = 0;
+        state.phoneFreezeFlash = 0;
+        state.jsQueue = [];
+        state.workerQueue = [];
+        state.activeTasks = [];
+        state.packets = [];
+        state.popups = [];
+        initCharactersForMode(state.mode);
+      }
+
+      function setMode(newMode) {
+        state.mode = newMode;
+        resetSimulation(true);
+        SFX.click();
+      }
+
+      // TRUE ONLY when Jean-Sébastien (Main Thread) is busy doing synchronous work!
+      // While frozen: NO clicks on the phone are recorded at all.
+      function isUiFrozen() {
+        return Boolean(
+          state.js &&
+          state.js.state === 'working' &&
+          state.js.currentTask &&
+          (state.js.currentTask.type === 'subscribe' || state.js.currentTask.type === 'catalogue')
+        );
+      }
+
+      // Counts active + queued async tasks of a given type (only relevant when UI is NOT frozen)
+      function countTasksOfType(type) {
+        return state.activeTasks.filter(t => t.type === type && t.status !== 'done').length;
+      }
+
+      function addPopup(x, y, text, color, duration = 0.95) {
+        state.popups.push({ x, y, text, color, timer: duration, maxTimer: duration });
+      }
+
+      function spawnCablePacket(type) {
+        const yMap = { theme: 45, subscribe: 55, catalogue: 65 };
+        const colorMap = { theme: '#f2b63d', subscribe: '#f06262', catalogue: '#5ca4ff' };
+        state.packets.push({
+          x: 128,
+          y: yMap[type] || 55,
+          color: colorMap[type] || '#ffffff',
+          progress: 0
+        });
+      }
+
+      // ============================================================
+      // 6. TASK STEP BUILDERS
+      // ============================================================
+      function buildLightTaskSteps() {
+        return [
+          { kind: 'walk', x: STATIONS.switchPos.x, y: STATIONS.switchPos.y, viaLane: true },
+          { kind: 'flipSwitch', duration: 0.28 },
+          { kind: 'returnHome' }
+        ];
+      }
+
+      function buildSubscribeTaskSteps(isEmployee) {
+        const steps = [
+          { kind: 'walk', x: STATIONS.cabinetReg.x, y: STATIONS.cabinetReg.y, viaLane: true },
+          { kind: 'waitResource', resource: 'register' },
+          { kind: 'takeRegister', duration: 0.28 },
+          { kind: 'writeRegister', duration: 1.55 },
+          { kind: 'putRegister', duration: 0.28 }
+        ];
+        if (isEmployee) {
+          steps.push({ kind: 'walk', x: 226, y: 168, viaLane: true });
+          steps.push({ kind: 'notifySubscribeDone', duration: 0.25 });
+          steps.push({ kind: 'returnHome' });
+        } else {
+          steps.push({ kind: 'returnHome' });
+          steps.push({ kind: 'notifySubscribeDone', duration: 0.15 });
+        }
+        return steps;
+      }
+
+      function buildCatalogueTaskSteps() {
+        return [
+          { kind: 'walk', x: STATIONS.cabinetCat.x, y: STATIONS.cabinetCat.y, viaLane: true },
+          { kind: 'waitResource', resource: 'catalogue' },
+          { kind: 'takeCatalogue', duration: 0.28 },
+          { kind: 'walk', x: STATIONS.copier.x, y: STATIONS.copier.y, viaLane: false },
+          { kind: 'photocopy', duration: 1.7 },
+          { kind: 'walk', x: STATIONS.cabinetCat.x, y: STATIONS.cabinetCat.y, viaLane: false },
+          { kind: 'putCatalogueKeepCopy', duration: 0.3 },
+          { kind: 'walk', x: STATIONS.projector.x, y: STATIONS.projector.y, viaLane: true },
+          { kind: 'placeProjector', duration: 0.35 },
+          { kind: 'returnHome' }
+        ];
+      }
+
+      function buildDelegateSteps(task) {
+        return [
+          { kind: 'delegateTask', task, duration: 0.26 }
+        ];
+      }
+
+      function startCharacterSteps(char, task, steps) {
+        char.state = 'working';
+        char.currentTask = task;
+        char.steps = steps;
+        char.stepIndex = 0;
+        char.stepTimer = 0;
+        char.stepDuration = 0;
+        char.progress = null;
+        char.sitting = false;
+        if (task) task.status = 'running';
+        initCurrentStep(char);
+      }
+
+      function initCurrentStep(char) {
+        if (char.stepIndex >= char.steps.length) {
+          finishCharacterTask(char);
+          return;
+        }
+        const step = char.steps[char.stepIndex];
+        char.stepTimer = 0;
+        char.stepDuration = step.duration || 0;
+        char.progress = null;
+        char.armRaise = 0;
+
+        if (step.kind === 'walk') {
+          const waypoints = [];
+          if (step.viaLane && Math.abs(char.y - char.laneY) > 2) {
+            waypoints.push({ x: char.x, y: char.laneY });
+          }
+          if (step.viaLane) {
+            waypoints.push({ x: step.x, y: char.laneY });
+          }
+          waypoints.push({ x: step.x, y: step.y });
+          step.waypoints = waypoints;
+          step.wpIndex = 0;
+        } else if (step.kind === 'returnHome') {
+          const waypoints = [];
+          if (Math.abs(char.y - char.laneY) > 2) {
+            waypoints.push({ x: char.x, y: char.laneY });
+          }
+          waypoints.push({ x: char.homeX, y: char.laneY });
+          waypoints.push({ x: char.homeX, y: char.homeY });
+          step.waypoints = waypoints;
+          step.wpIndex = 0;
+        } else if (step.kind === 'delegateTask') {
+          char.sitting = true;
+          char.facing = 1;
+          char.armRaise = 1;
+          const icon = step.task.type === 'subscribe' ? '→ REGISTRE' : '→ CATALOG.';
+          char.speech = { text: icon, color: step.task.type === 'subscribe' ? '#ff857a' : '#7ec0ff', timer: 0.8 };
+          SFX.delegate();
+        } else if (step.kind === 'flipSwitch') {
+          char.facing = 1;
+          char.armRaise = 1;
+          state.darkMode = !state.darkMode;
+          state.lightFlash = 0.22;
+          state.switchAnimTimer = 0.35;
+          SFX.lightSwitch(state.darkMode);
+          addPopup(STATIONS.switchPos.x, 92, 'CLIC!', '#ffe484', 0.65);
+        } else if (step.kind === 'takeRegister') {
+          char.facing = 1;
+          char.armRaise = 1;
+          state.registerOnShelf = false;
+          char.carry = 'register';
+        } else if (step.kind === 'writeRegister') {
+          char.facing = -1;
+          char.speech = { text: 'ÉCRITURE...', color: '#ff9d94', timer: step.duration };
+        } else if (step.kind === 'putRegister') {
+          char.facing = 1;
+          char.armRaise = 1;
+          char.carry = null;
+          state.registerOnShelf = true;
+        } else if (step.kind === 'notifySubscribeDone') {
+          char.facing = -1;
+          state.subscribers += 1;
+          state.phoneSubToast = 1.8;
+          SFX.success();
+          char.speech = { text: 'INSCRIT ✓', color: '#6ff0b3', timer: 0.9 };
+          addPopup(68, 134, '+1 ABONNÉ ✓', '#5ce0a3', 1.15);
+        } else if (step.kind === 'takeCatalogue') {
+          char.facing = 1;
+          char.armRaise = 1;
+          state.catalogueOnShelf = false;
+          char.carry = 'catalogue';
+        } else if (step.kind === 'photocopy') {
+          char.facing = -1;
+          state.copierActive = true;
+          state.copierScanPos = 0;
+          state.copierPaperOut = 0;
+          char.speech = { text: 'COPIE...', color: '#8ad0ff', timer: step.duration };
+          SFX.copier();
+        } else if (step.kind === 'putCatalogueKeepCopy') {
+          char.facing = 1;
+          char.armRaise = 1;
+          state.catalogueOnShelf = true;
+          char.carry = 'photocopy';
+          state.copierPaperOut = 0;
+        } else if (step.kind === 'placeProjector') {
+          char.facing = -1;
+          char.armRaise = 1;
+          char.carry = null;
+          state.projectorHasCopy = true;
+          state.projectorBeamFlash = 0.9;
+          state.catalogueEdition += 1;
+          state.phoneCatFlash = 0.85;
+          SFX.projector();
+          addPopup(STATIONS.projector.x, 122, 'PROJETÉ !', '#ffe58f', 0.9);
+        }
+      }
+
+      function finishCharacterTask(char) {
+        const finished = char.currentTask;
+        if (finished) {
+          if (finished._delegating) {
+            finished._delegating = false;
+            finished.status = 'queued';
+            state.workerQueue.push(finished);
+          } else {
+            finished.status = 'done';
+            state.activeTasks = state.activeTasks.filter(t => t.id !== finished.id);
+          }
+        }
+        char.state = 'idle';
+        char.currentTask = null;
+        char.steps = [];
+        char.stepIndex = 0;
+        char.progress = null;
+        char.armRaise = 0;
+        char.sitting = true;
+        char.facing = -1;
+        char.x = char.homeX;
+        char.y = char.homeY;
+        dispatchQueues();
+      }
+
+      // ============================================================
+      // 7. REQUEST SUBMISSION & DISPATCHER
+      // ============================================================
+      function enqueueUserRequest(type, clickVx, clickVy) {
+        // STRICT DIFFERENCE #1:
+        // If Jean-Sébastien (Main Thread) is busy on a blocking task -> UI IS FROZEN!
+        // We DO NOT record ANY request at all (nothing queued, no cable packet, nothing on wall display).
+        if (isUiFrozen()) {
+          SFX.blocked();
+          state.phoneFreezeShake = 0.35;
+          state.phoneFreezeFlash = 0.7;
+          addPopup(clickVx || 68, (clickVy || 86) - 4, 'FIGÉ !', '#ff6b6b', 0.85);
+          return;
+        }
+
+        // Prevent runaway spam
+        if (state.activeTasks.length >= 6) {
+          SFX.blocked();
+          addPopup(clickVx || 68, clickVy || 90, 'FILE PLEINE', '#ff7a70', 0.8);
+          return;
+        }
+
+        // STRICT DIFFERENCE #2:
+        // Jean-Sébastien is available (even if an employee is currently busy in Mode 2/3)
+        // -> The request IS recorded immediately and queued to run right after!
+        SFX.click();
+        const task = {
+          id: nextTaskId++,
+          type,
+          status: 'queued',
+          _delegating: false
+        };
+
+        spawnCablePacket(type);
+        state.wallFlash = 0.4;
+        state.activeTasks.push(task);
+        state.jsQueue.push(task);
+
+        dispatchQueues();
+      }
+
+      function dispatchQueues() {
+        // 1. Dispatch Jean-Sébastien's queue
+        if (state.js && state.js.state === 'idle' && state.jsQueue.length > 0) {
+          const next = state.jsQueue.shift();
+          if (next.type === 'theme') {
+            startCharacterSteps(state.js, next, buildLightTaskSteps());
+          } else if (state.mode === 1) {
+            if (next.type === 'subscribe') {
+              startCharacterSteps(state.js, next, buildSubscribeTaskSteps(false));
+            } else if (next.type === 'catalogue') {
+              startCharacterSteps(state.js, next, buildCatalogueTaskSteps());
+            }
+          } else {
+            next._delegating = true;
+            startCharacterSteps(state.js, next, buildDelegateSteps(next));
+          }
+        }
+
+        // 2. Dispatch Employee worker queue (Mode 2 & 3)
+        if (state.employees.length > 0 && state.workerQueue.length > 0) {
+          let assigned = true;
+          while (assigned && state.workerQueue.length > 0) {
+            assigned = false;
+            const idleEmps = state.employees.filter(e => e.state === 'idle');
+            if (idleEmps.length === 0) break;
+
+            let chosenEmp = null;
+            let chosenTaskIdx = -1;
+
+            if (state.mode === 3) {
+              for (let i = 0; i < state.workerQueue.length; i++) {
+                const t = state.workerQueue[i];
+                const prefId = t.type === 'subscribe' ? 'emp1' : 'emp2';
+                const prefEmp = idleEmps.find(e => e.id === prefId);
+                if (prefEmp) {
+                  chosenEmp = prefEmp;
+                  chosenTaskIdx = i;
+                  break;
+                }
+              }
+            }
+
+            if (!chosenEmp) {
+              chosenEmp = idleEmps[0];
+              chosenTaskIdx = 0;
+            }
+
+            if (chosenEmp && chosenTaskIdx !== -1) {
+              const task = state.workerQueue.splice(chosenTaskIdx, 1)[0];
+              chosenEmp.speech = { text: 'OK !', color: '#ffe58f', timer: 0.45 };
+              const steps = task.type === 'subscribe'
+                ? buildSubscribeTaskSteps(true)
+                : buildCatalogueTaskSteps();
+              startCharacterSteps(chosenEmp, task, steps);
+              assigned = true;
+            }
+          }
+        }
+      }
+
+      // ============================================================
+      // 8. SIMULATION UPDATE LOOP
+      // ============================================================
+      function updateCharacter(char, dt) {
+        char.blinkTimer -= dt;
+        if (char.blinkTimer <= 0) {
+          if (char.isBlinking) {
+            char.isBlinking = false;
+            char.blinkTimer = 2.0 + Math.random() * 2.8;
+          } else {
+            char.isBlinking = true;
+            char.blinkTimer = 0.12;
+          }
+        }
+
+        if (char.speech) {
+          char.speech.timer -= dt;
+          if (char.speech.timer <= 0) char.speech = null;
+        }
+
+        if (char.state !== 'working') return;
+        const step = char.steps[char.stepIndex];
+        if (!step) {
+          finishCharacterTask(char);
+          return;
+        }
+
+        if (step.kind === 'walk' || step.kind === 'returnHome') {
+          const wp = step.waypoints[step.wpIndex];
+          if (!wp) {
+            char.stepIndex++;
+            initCurrentStep(char);
+            return;
+          }
+          const dx = wp.x - char.x;
+          const dy = wp.y - char.y;
+          const dist = Math.hypot(dx, dy);
+          if (Math.abs(dx) > 0.5) char.facing = dx > 0 ? 1 : -1;
+
+          const move = WALK_SPEED * dt;
+          char.walkPhase += dt * 11;
+          if (dist <= move) {
+            char.x = wp.x;
+            char.y = wp.y;
+            step.wpIndex++;
+            if (step.wpIndex >= step.waypoints.length) {
+              char.stepIndex++;
+              initCurrentStep(char);
+            }
+          } else {
+            char.x += (dx / dist) * move;
+            char.y += (dy / dist) * move;
+          }
+        } else if (step.kind === 'waitResource') {
+          const available = step.resource === 'register' ? state.registerOnShelf : state.catalogueOnShelf;
+          char.facing = 1;
+          if (available) {
+            char.stepIndex++;
+            initCurrentStep(char);
+          } else if (!char.speech) {
+            char.speech = { text: 'ATTEND...', color: '#ffe08a', timer: 0.6 };
+          }
+        } else {
+          char.stepTimer += dt;
+          if (step.kind === 'writeRegister') {
+            char.progress = Math.min(1, char.stepTimer / step.duration);
+            if (Math.floor(char.stepTimer * 6) !== Math.floor((char.stepTimer - dt) * 6)) {
+              SFX.writeTick();
+            }
+          } else if (step.kind === 'photocopy') {
+            char.progress = Math.min(1, char.stepTimer / step.duration);
+            state.copierScanPos = (Math.sin(char.stepTimer * 7) + 1) * 0.5;
+            state.copierPaperOut = Math.max(0, Math.min(1, (char.progress - 0.55) / 0.45));
+            if (Math.floor(char.stepTimer * 2.5) !== Math.floor((char.stepTimer - dt) * 2.5)) {
+              SFX.copier();
+            }
+          }
+
+          if (char.stepTimer >= step.duration) {
+            if (step.kind === 'photocopy') {
+              state.copierActive = false;
+              state.copierPaperOut = 1;
+            }
+            char.stepIndex++;
+            initCurrentStep(char);
+          }
+        }
+      }
+
+      function update(dt) {
+        state.time += dt;
+        if (state.wallFlash > 0) state.wallFlash = Math.max(0, state.wallFlash - dt);
+        if (state.lightFlash > 0) state.lightFlash = Math.max(0, state.lightFlash - dt);
+        if (state.switchAnimTimer > 0) state.switchAnimTimer = Math.max(0, state.switchAnimTimer - dt);
+        if (state.projectorBeamFlash > 0) state.projectorBeamFlash = Math.max(0, state.projectorBeamFlash - dt);
+        if (state.phoneSubToast > 0) state.phoneSubToast = Math.max(0, state.phoneSubToast - dt);
+        if (state.phoneCatFlash > 0) state.phoneCatFlash = Math.max(0, state.phoneCatFlash - dt);
+        if (state.phoneFreezeShake > 0) state.phoneFreezeShake = Math.max(0, state.phoneFreezeShake - dt);
+        if (state.phoneFreezeFlash > 0) state.phoneFreezeFlash = Math.max(0, state.phoneFreezeFlash - dt);
+        if (state.burgerWiggle > 0) state.burgerWiggle = Math.max(0, state.burgerWiggle - dt);
+
+        for (let i = state.packets.length - 1; i >= 0; i--) {
+          const p = state.packets[i];
+          p.progress += dt * 4.5;
+          p.x = 128 + p.progress * 24;
+          if (p.progress >= 1) state.packets.splice(i, 1);
+        }
+
+        for (let i = state.popups.length - 1; i >= 0; i--) {
+          const pop = state.popups[i];
+          pop.timer -= dt;
+          pop.y -= dt * 12;
+          if (pop.timer <= 0) state.popups.splice(i, 1);
+        }
+
+        updateCharacter(state.js, dt);
+        for (const emp of state.employees) {
+          updateCharacter(emp, dt);
+        }
+
+        if (state.jsQueue.length > 0 || state.workerQueue.length > 0) {
+          dispatchQueues();
+        }
+      }
+
+      // ============================================================
+      // 9. PIXEL ART RENDERING HELPERS
+      // ============================================================
+      function px(x, y, w, h, color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      }
+
+      function drawPixelBox(x, y, w, h, fill, border, topHighlight = null, bottomShadow = null) {
+        px(x, y, w, h, border);
+        px(x + 1, y + 1, w - 2, h - 2, fill);
+        if (topHighlight) px(x + 1, y + 1, w - 2, 1, topHighlight);
+        if (bottomShadow) px(x + 1, y + h - 2, w - 2, 1, bottomShadow);
+      }
+
+      function drawMiniIcon(type, x, y, dark) {
+        const ix = Math.round(x);
+        const iy = Math.round(y);
+        if (type === 'coffee') {
+          px(ix + 1, iy + 2, 5, 5, '#e87a4d');
+          px(ix + 2, iy + 3, 3, 2, '#6b3826');
+          px(ix + 6, iy + 3, 1, 3, '#e87a4d');
+          px(ix + 2, iy, 1, 1, dark ? '#8ba2c7' : '#a8a29e');
+          px(ix + 4, iy + 1, 1, 1, dark ? '#8ba2c7' : '#a8a29e');
+        } else if (type === 'disk') {
+          px(ix + 1, iy + 1, 6, 6, '#3c7ed6');
+          px(ix + 2, iy + 1, 3, 2, '#dfe6f2');
+          px(ix + 2, iy + 4, 4, 2, '#f5f2e9');
+        } else if (type === 'pad') {
+          px(ix, iy + 2, 8, 4, '#4e5573');
+          px(ix + 1, iy + 3, 2, 1, '#e6e8f0');
+          px(ix + 2, iy + 2, 1, 3, '#e6e8f0');
+          px(ix + 5, iy + 3, 1, 1, '#e85d5d');
+          px(ix + 6, iy + 4, 1, 1, '#f2b63d');
+        } else if (type === 'tape') {
+          px(ix, iy + 1, 8, 5, '#e39236');
+          px(ix + 1, iy + 2, 6, 2, '#242233');
+          px(ix + 2, iy + 3, 1, 1, '#f0ece2');
+          px(ix + 5, iy + 3, 1, 1, '#f0ece2');
+        } else if (type === 'lamp') {
+          px(ix + 2, iy + 1, 4, 3, '#f2c94c');
+          px(ix + 3, iy + 4, 2, 2, '#8d94a8');
+          px(ix + 2, iy + 6, 4, 1, '#585f73');
+        }
+      }
+
+      // ============================================================
+      // 10. DRAW LEFT SIDE: PIXEL-ART SMARTPHONE
+      // ============================================================
+      function drawPhone() {
+        const dark = state.darkMode;
+        const frozen = isUiFrozen();
+        const shakeX = state.phoneFreezeShake > 0 ? Math.round(Math.sin(state.time * 55) * 1.5) : 0;
+
+        px(0, 0, PHONE_ZONE_W, VH, '#232033');
+        ctx.fillStyle = '#29253b';
+        for (let py = 0; py < VH; py += 8) {
+          for (let px0 = 0; px0 < PHONE_ZONE_W; px0 += 8) {
+            if (((px0 + py) >> 3) % 2 === 0) {
+              ctx.fillRect(px0, py, 4, 4);
+            }
+          }
+        }
+
+        px(11 + shakeX, 11, 120, 224, 'rgba(0,0,0,0.38)');
+
+        const bx = 8 + shakeX;
+        const by = 8;
+        const bw = 120;
+        const bh = 224;
+        px(bx + 2, by, bw - 4, bh, '#14131f');
+        px(bx, by + 2, bw, bh - 4, '#14131f');
+        px(bx + 2, by + 1, bw - 4, bh - 2, '#35324a');
+        px(bx + 1, by + 2, bw - 2, bh - 4, '#35324a');
+        px(bx + 3, by + 1, bw - 6, 1, '#575275');
+        px(bx + 1, by + 3, 1, bh - 6, '#4c4766');
+        px(bx - 1, by + 40, 1, 14, '#575275');
+        px(bx - 1, by + 60, 1, 22, '#575275');
+        px(bx + bw, by + 54, 1, 18, '#575275');
+
+        px(bx + 46, by + 6, 26, 3, '#1a1826');
+        px(bx + 47, by + 7, 24, 1, '#2a273b');
+        px(bx + 78, by + 6, 3, 3, '#181929');
+        px(bx + 79, by + 7, 1, 1, '#4c74a8');
+
+        const sx = 14 + shakeX;
+        const sy = 21;
+        const sw = 108;
+        const sh = 198;
+        px(sx - 1, sy - 1, sw + 2, sh + 2, '#14131f');
+
+        const theme = dark
+          ? {
+              bg: '#1b1f30',
+              headerBg: '#242a40',
+              headerLine: '#38415e',
+              text: '#f3f1ea',
+              muted: '#9ba4c2',
+              icon: '#e8edf7',
+              cardBg: '#23293d',
+              cardBorder: '#3b4566',
+              toggleBg: '#2f3754',
+              toggleHover: '#3e496e'
+            }
+          : {
+              bg: '#faf6ec',
+              headerBg: '#f0e7d5',
+              headerLine: '#d6c8ad',
+              text: '#282336',
+              muted: '#736c82',
+              icon: '#322b42',
+              cardBg: '#ffffff',
+              cardBorder: '#d8ccb4',
+              toggleBg: '#e4d8c0',
+              toggleHover: '#d9c8a8'
+            };
+
+        px(sx, sy, sw, sh, theme.bg);
+
+        // --- HEADER ---
+        px(sx, sy, sw, 18, theme.headerBg);
+        px(sx, sy + 18, sw, 1, theme.headerLine);
+
+        // Menu burger (fermé)
+        const bOff = state.burgerWiggle > 0 ? Math.round(Math.sin(state.time * 40)) : 0;
+        px(sx + 5 + bOff, sy + 5, 9, 1, theme.icon);
+        px(sx + 5 + bOff, sy + 8, 9, 1, theme.icon);
+        px(sx + 5 + bOff, sy + 11, 9, 1, theme.icon);
+
+        // Light/Dark toggle icon next to burger menu
+        const tRect = UI_RECTS.theme;
+        const tHover = !frozen && state.hoveredHit === 'theme';
+        const tPressed = !frozen && state.pressedHit === 'theme';
+        drawPixelBox(
+          tRect.x + shakeX,
+          tRect.y + (tPressed ? 1 : 0),
+          tRect.w,
+          tRect.h,
+          tHover ? theme.toggleHover : theme.toggleBg,
+          theme.headerLine,
+          dark ? '#454f73' : '#fffdf7',
+          dark ? '#181d2e' : '#c4b599'
+        );
+
+        const icx = tRect.x + shakeX + 8;
+        const icy = tRect.y + 7 + (tPressed ? 1 : 0);
+        if (!dark) {
+          px(icx - 2, icy - 2, 5, 5, '#f2a922');
+          px(icx - 1, icy - 1, 3, 3, '#ffe066');
+          px(icx, icy - 4, 1, 1, '#e69415');
+          px(icx, icy + 4, 1, 1, '#e69415');
+          px(icx - 4, icy, 1, 1, '#e69415');
+          px(icx + 4, icy, 1, 1, '#e69415');
+          px(icx - 3, icy - 3, 1, 1, '#f2a922');
+          px(icx + 3, icy - 3, 1, 1, '#f2a922');
+          px(icx - 3, icy + 3, 1, 1, '#f2a922');
+          px(icx + 3, icy + 3, 1, 1, '#f2a922');
+        } else {
+          px(icx - 2, icy - 3, 4, 6, '#ffe07d');
+          px(icx - 3, icy - 2, 6, 4, '#ffe07d');
+          px(icx, icy - 3, 3, 4, tHover ? theme.toggleHover : theme.toggleBg);
+          px(icx + 1, icy - 2, 3, 3, tHover ? theme.toggleHover : theme.toggleBg);
+          px(icx + 3, icy - 3, 1, 1, '#9ad1ff');
+        }
+
+        drawText('MON SITE', sx + sw - 5, sy + 7, theme.text, FONT_4X6, 'right');
+
+        // --- HERO SECTION ---
+        drawText('BIENVENUE !', sx + sw / 2, sy + 25, theme.text, FONT_5X7, 'center');
+        drawText('NOTRE BOUTIQUE PIXEL', sx + sw / 2, sy + 36, theme.muted, FONT_4X6, 'center');
+        drawText('DÉCOUVREZ NOS OFFRES', sx + sw / 2, sy + 44, theme.muted, FONT_4X6, 'center');
+
+        // --- BIG BUTTON 1: S'ABONNER ---
+        const subR = UI_RECTS.subscribe;
+        const subHover = !frozen && state.hoveredHit === 'subscribe';
+        const subPress = !frozen && state.pressedHit === 'subscribe';
+        const subCount = countTasksOfType('subscribe');
+
+        drawPixelBox(
+          subR.x + shakeX,
+          subR.y + (subPress ? 1 : 0),
+          subR.w,
+          subR.h - (subPress ? 1 : 0),
+          subHover ? '#eb5e52' : '#d94e4e',
+          '#691d22',
+          '#ff928a',
+          '#9e2c32'
+        );
+        drawText("S'ABONNER", subR.x + shakeX + subR.w / 2, subR.y + 9 + (subPress ? 1 : 0), '#fffaf5', FONT_5X7, 'center');
+
+        // Async loading indicator ONLY when JS is free (UI NOT frozen)!
+        if (subCount > 0 && !frozen) {
+          const dotPhase = Math.floor(state.time * 5) % 3;
+          for (let i = 0; i < 3; i++) {
+            px(subR.x + shakeX + subR.w - 13 + i * 3, subR.y + 11, 2, 2, i === dotPhase ? '#ffe596' : '#a83438');
+          }
+          if (subCount > 1) {
+            drawPixelBox(subR.x + shakeX + subR.w - 14, subR.y - 3, 14, 9, '#1f1c2e', '#ffe082');
+            drawText(`×${subCount}`, subR.x + shakeX + subR.w - 7, subR.y - 1, '#ffe082', FONT_4X6, 'center');
+          }
+        }
+
+        // --- BIG BUTTON 2: CATALOGUE ---
+        const catR = UI_RECTS.catalogue;
+        const catHover = !frozen && state.hoveredHit === 'catalogue';
+        const catPress = !frozen && state.pressedHit === 'catalogue';
+        const catCount = countTasksOfType('catalogue');
+
+        drawPixelBox(
+          catR.x + shakeX,
+          catR.y + (catPress ? 1 : 0),
+          catR.w,
+          catR.h - (catPress ? 1 : 0),
+          catHover ? '#4d92eb' : '#3c7ed6',
+          '#1b3c6e',
+          '#87beff',
+          '#25569c'
+        );
+        drawText('CATALOGUE', catR.x + shakeX + catR.w / 2, catR.y + 9 + (catPress ? 1 : 0), '#f7fbff', FONT_5X7, 'center');
+
+        if (catCount > 0 && !frozen) {
+          const dotPhase = Math.floor(state.time * 5) % 3;
+          for (let i = 0; i < 3; i++) {
+            px(catR.x + shakeX + catR.w - 13 + i * 3, catR.y + 11, 2, 2, i === dotPhase ? '#ffe596' : '#245294');
+          }
+          if (catCount > 1) {
+            drawPixelBox(catR.x + shakeX + catR.w - 14, catR.y - 3, 14, 9, '#1f1c2e', '#ffe082');
+            drawText(`×${catCount}`, catR.x + shakeX + catR.w - 7, catR.y - 1, '#ffe082', FONT_4X6, 'center');
+          }
+        }
+
+        // --- SUBSCRIBER STRIP ---
+        const stripY = 138;
+        drawPixelBox(sx + 4, stripY, sw - 8, 13, theme.cardBg, theme.cardBorder);
+        px(sx + 8, stripY + 3, 5, 7, '#d94e4e');
+        px(sx + 9, stripY + 4, 3, 1, '#ffe08a');
+        drawText(`INSCRITS : ${state.subscribers}`, sx + 17, stripY + 4, theme.text, FONT_4X6, 'left');
+        if (state.phoneSubToast > 0) {
+          drawText('✓', sx + sw - 11, stripY + 4, '#2ea87e', FONT_4X6, 'right');
+        }
+
+        // --- CATALOGUE DISPLAY CARD ---
+        const cardX = sx + 4;
+        const cardY = 155;
+        const cardW = sw - 8;
+        const cardH = 59;
+        drawPixelBox(
+          cardX, cardY, cardW, cardH,
+          state.phoneCatFlash > 0 ? (dark ? '#2d3f5e' : '#fff9db') : theme.cardBg,
+          state.projectorHasCopy ? '#4a8fe3' : theme.cardBorder
+        );
+
+        if (!state.projectorHasCopy) {
+          drawText('CATALOGUE', cardX + cardW / 2, cardY + 21, theme.muted, FONT_4X6, 'center');
+          drawText('NON CHARGÉ', cardX + cardW / 2, cardY + 31, theme.muted, FONT_4X6, 'center');
+        } else {
+          const edIdx = (state.catalogueEdition - 1) % CATALOGUE_EDITIONS.length;
+          const items = CATALOGUE_EDITIONS[edIdx];
+          px(cardX + 1, cardY + 1, cardW - 2, 11, dark ? '#2d456b' : '#dfeeff');
+          drawText(`CATALOGUE #${state.catalogueEdition}`, cardX + 5, cardY + 4, dark ? '#99ccff' : '#1f5399', FONT_4X6, 'left');
+
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            const ry = cardY + 15 + i * 14;
+            if (i > 0) px(cardX + 4, ry - 2, cardW - 8, 1, dark ? '#2f3752' : '#eee5d3');
+            drawMiniIcon(it.icon, cardX + 5, ry + 1, dark);
+            drawText(it.name, cardX + 16, ry + 3, theme.text, FONT_4X6, 'left');
+            drawText(it.price, cardX + cardW - 5, ry + 3, dark ? '#7ce0a8' : '#26805c', FONT_4X6, 'right');
+          }
+        }
+
+        // --- CLEAR VISUAL DIFFERENCE: FROZEN UI (JS busy) vs ASYNC RUNNING (Employee busy, JS free) ---
+        const empWorking = state.employees.some(e => e.state === 'working');
+
+        if (frozen) {
+          // Frosty translucent veil over the entire frozen screen!
+          ctx.fillStyle = dark ? 'rgba(120, 175, 225, 0.22)' : 'rgba(135, 185, 225, 0.28)';
+          ctx.fillRect(sx, sy, sw, sh);
+
+          // Subtle pixel frost corners
+          const fc = '#b8e4ff';
+          px(sx, sy, 5, 1, fc); px(sx, sy, 1, 5, fc);
+          px(sx + sw - 5, sy, 5, 1, fc); px(sx + sw - 1, sy, 1, 5, fc);
+          px(sx, sy + sh - 1, 5, 1, fc); px(sx, sy + sh - 5, 1, 5, fc);
+          px(sx + sw - 5, sy + sh - 1, 5, 1, fc); px(sx + sw - 1, sy + sh - 5, 1, 5, fc);
+
+          // Red flash border if user attempts to click while frozen
+          if (state.phoneFreezeFlash > 0) {
+            px(sx, sy, sw, 2, '#ff5c5c');
+            px(sx, sy + sh - 2, sw, 2, '#ff5c5c');
+            px(sx, sy, 2, sh, '#ff5c5c');
+            px(sx + sw - 2, sy, 2, sh, '#ff5c5c');
+          }
+
+          // Frozen pill banner at bottom of screen
+          px(sx + 6, sy + sh - 16, sw - 12, 13, '#1b2638');
+          px(sx + 7, sy + sh - 15, sw - 14, 11, '#c93844');
+          drawText('UI FIGÉE', sx + sw / 2, sy + sh - 12, '#fff5f5', FONT_4X6, 'center');
+        } else if (empWorking) {
+          // Subtle non-blocking green/cyan activity pill at very bottom (UI stays 100% live!)
+          const pulse = Math.floor(state.time * 4) % 2 === 0;
+          px(sx + 6, sy + sh - 15, sw - 12, 12, '#14262b');
+          px(sx + 7, sy + sh - 14, sw - 14, 10, '#1e5c52');
+          px(sx + 10, sy + sh - 10, 3, 3, pulse ? '#6ef7b8' : '#30a878');
+          const qLen = state.workerQueue.length;
+          const label = qLen > 0 ? `EN COURS (+${qLen})` : 'EN COURS...';
+          drawText(label, sx + sw / 2 + 3, sy + sh - 11, '#d9fff0', FONT_4X6, 'center');
+        }
+
+        px(bx + 42, by + bh - 8, 36, 3, '#575275');
+      }
+
+      // ============================================================
+      // 11. DRAW CUTAWAY WALL & DATA CABLES
+      // ============================================================
+      function drawCutawayWall() {
+        px(136, 0, 8, VH, '#2c273b');
+        px(136, 0, 1, VH, '#171522');
+        px(143, 0, 1, VH, '#1c1829');
+        for (let y = 6; y < VH - 10; y += 12) {
+          px(138, y, 4, 8, '#38324c');
+          px(138, y, 4, 1, '#494263');
+        }
+
+        const cables = [
+          { y: 45, color: '#9c782a' },
+          { y: 55, color: '#8c353b' },
+          { y: 65, color: '#2b558c' }
+        ];
+        for (const c of cables) {
+          px(128, c.y, 24, 2, '#171522');
+          px(128, c.y, 24, 1, c.color);
+        }
+
+        for (const p of state.packets) {
+          px(p.x - 2, p.y - 1, 6, 3, p.color);
+          px(p.x, p.y, 3, 1, '#ffffff');
+        }
+      }
+
+      // ============================================================
+      // 12. DRAW RIGHT SIDE: JEAN-SÉBASTIEN'S OFFICE & FLOOR BUTTONS
+      // ============================================================
+      function drawFloorButtons(dark) {
+        for (const btn of FLOOR_BTNS) {
+          const isActive = btn.mode ? state.mode === btn.mode : false;
+          const isHover = state.hoveredHit === btn.id;
+          const isPressed = state.pressedHit === btn.id;
+          const yOff = isPressed ? 1 : 0;
+
+          // Subtle shadow on the wooden floor
+          px(btn.x + 1, btn.y + 2, btn.w, btn.h, 'rgba(0,0,0,0.34)');
+
+          let fill, border, hi, shadow, textColor;
+          if (isActive) {
+            fill = '#f2b63d';
+            border = '#221a12';
+            hi = '#fff0a8';
+            shadow = '#b87b16';
+            textColor = '#1c150c';
+          } else if (btn.action === 'reset') {
+            fill = isHover ? (dark ? '#5c4b6e' : '#574a66') : (dark ? '#3f354f' : '#3d354a');
+            border = '#191524';
+            hi = '#75668a';
+            shadow = '#262030';
+            textColor = '#f2edf7';
+          } else {
+            fill = isHover ? '#4a4366' : '#322d47';
+            border = '#181524';
+            hi = '#615982';
+            shadow = '#1f1c2e';
+            textColor = '#eae6f5';
+          }
+
+          drawPixelBox(btn.x, btn.y + yOff, btn.w, btn.h - yOff, fill, border, hi, shadow);
+
+          const font = btn.action === 'reset' ? FONT_4X6 : FONT_5X7;
+          const textY = btn.action === 'reset' ? btn.y + 6 + yOff : btn.y + 5 + yOff;
+          drawText(btn.label, btn.x + btn.w / 2, textY, textColor, font, 'center');
+        }
+      }
+
+      function drawOfficeRoom() {
+        const dark = state.darkMode;
+        const ox = 144;
+        const ow = VW - ox;
+
+        // Ceiling beam
+        px(ox, 0, ow, 16, '#262234');
+        px(ox, 15, ow, 1, '#181524');
+
+        // Upper wall
+        px(ox, 16, ow, 90, dark ? '#272c45' : '#f0e4cc');
+        ctx.fillStyle = dark ? '#2b314d' : '#e8dac0';
+        for (let wx = ox + 6; wx < VW; wx += 14) {
+          ctx.fillRect(wx, 16, 4, 90);
+        }
+
+        // Dado rail & wainscoting
+        px(ox, 106, ow, 3, dark ? '#1a1d30' : '#c99f72');
+        px(ox, 106, ow, 1, dark ? '#384061' : '#e3be94');
+        px(ox, 109, ow, 35, dark ? '#1f2338' : '#ba8d60');
+        ctx.fillStyle = dark ? '#191c2e' : '#a67b50';
+        for (let wx = ox + 4; wx < VW; wx += 12) {
+          ctx.fillRect(wx, 111, 1, 31);
+        }
+        px(ox, 144, ow, 3, dark ? '#141726' : '#7a5738');
+
+        // Full wooden floor extending cleanly down to bottom cutaway slab (y = 147..232)
+        px(ox, 147, ow, 85, dark ? '#2b2a40' : '#cfa374');
+        const plankColors = dark ? ['#262538', '#302f47'] : ['#c79968', '#d6ac7c'];
+        for (let row = 0; row < 7; row++) {
+          const fy = 147 + row * 12;
+          px(ox, fy, ow, 1, dark ? '#1e1d2e' : '#a87c50');
+          px(ox, fy + 1, ow, 11, plankColors[row % 2]);
+          const offset = (row % 2) * 24;
+          for (let fx = ox + offset; fx < VW; fx += 48) {
+            px(fx, fy + 1, 1, 11, dark ? '#1f1e30' : '#b5885a');
+          }
+        }
+
+        // Clean dark bottom cutaway edge (no text labels!)
+        px(ox, 232, ow, 8, '#1d1a2b');
+        px(ox, 232, ow, 1, '#37324f');
+
+        // --- WINDOW ---
+        drawPixelBox(276, 30, 52, 44, dark ? '#161b33' : '#8ed0f7', dark ? '#141726' : '#8a6240');
+        if (!dark) {
+          px(278, 32, 48, 26, '#9ad8fa');
+          px(278, 58, 48, 14, '#bce6fc');
+          px(314, 36, 7, 7, '#ffe066');
+          px(315, 37, 5, 5, '#fff3a8');
+          const cx = 282 + Math.floor((state.time * 3) % 34);
+          px(cx, 44, 14, 5, '#ffffff');
+          px(cx + 3, 41, 8, 3, '#ffffff');
+        } else {
+          px(278, 32, 48, 40, '#141a33');
+          const stars = [[284,38],[296,42],[305,36],[289,55],[318,58],[301,62],[283,66]];
+          for (let i = 0; i < stars.length; i++) {
+            const twinkle = Math.floor(state.time * 2 + i) % 3 === 0 ? '#ffffff' : '#8da5d9';
+            px(stars[i][0], stars[i][1], 1, 1, twinkle);
+          }
+          px(312, 37, 6, 6, '#ffe082');
+          px(315, 37, 4, 4, '#141a33');
+        }
+        px(301, 31, 2, 42, dark ? '#2d334d' : '#a87d56');
+        px(277, 51, 50, 2, dark ? '#2d334d' : '#a87d56');
+        px(274, 73, 56, 3, dark ? '#383e5c' : '#b88c62');
+
+        if (!dark) {
+          ctx.fillStyle = 'rgba(255, 245, 200, 0.10)';
+          ctx.beginPath();
+          ctx.moveTo(276, 76);
+          ctx.lineTo(328, 76);
+          ctx.lineTo(356, 178);
+          ctx.lineTo(256, 178);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // --- WALL CLOCK ---
+        px(342, 38, 16, 16, dark ? '#171929' : '#785538');
+        px(344, 40, 12, 12, dark ? '#d5dcf0' : '#fffdf7');
+        px(349, 45, 2, 2, '#222030');
+        const secAngle = state.time * 1.2;
+        px(350 + Math.round(Math.cos(secAngle) * 4), 46 + Math.round(Math.sin(secAngle) * 4), 1, 1, '#d94e4e');
+        px(350, 42, 1, 4, '#222030');
+        px(350, 46, 3, 1, '#222030');
+
+        // --- CEILING LAMP ---
+        px(277, 16, 2, 8, '#38344d');
+        px(269, 24, 18, 4, dark ? '#363b54' : '#e6d7b5');
+        px(271, 23, 14, 2, dark ? '#495070' : '#f7edd5');
+        if (!dark) {
+          px(274, 28, 8, 2, '#fff5b8');
+          ctx.fillStyle = 'rgba(255, 246, 196, 0.08)';
+          ctx.beginPath();
+          ctx.moveTo(270, 28);
+          ctx.lineTo(286, 28);
+          ctx.lineTo(340, 146);
+          ctx.lineTo(216, 146);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          px(275, 28, 6, 1, '#4b506b');
+        }
+
+        drawWallDisplay(dark);
+        drawLightSwitch(dark);
+        drawCabinet(dark);
+        drawPhotocopier(dark);
+        drawEmployeeArea(dark);
+        drawJsDesk(dark);
+        drawProjector(dark);
+        drawFloorButtons(dark);
+      }
+
+      function drawWallDisplay(dark) {
+        const wx = 150;
+        const wy = 30;
+        const ww = 82;
+        const wh = 54;
+        const frozen = isUiFrozen();
+
+        if (dark) {
+          ctx.fillStyle = 'rgba(72, 188, 214, 0.12)';
+          ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+        }
+
+        const flashBorder = state.wallFlash > 0 ? '#ffe066' : (frozen ? '#8a3540' : '#3a425e');
+        drawPixelBox(wx, wy, ww, wh, '#12202e', flashBorder, '#556085', '#1b2030');
+
+        px(wx + 2, wy + 2, ww - 4, 10, '#1c3347');
+        drawText('DEMANDES', wx + 5, wy + 5, '#8ee8ff', FONT_4X6, 'left');
+
+        const ledColor = frozen
+          ? (Math.floor(state.time * 6) % 2 === 0 ? '#ff5959' : '#7a2020')
+          : state.activeTasks.length > 0
+            ? '#ffe066'
+            : '#49e09b';
+        px(wx + ww - 8, wy + 5, 4, 4, ledColor);
+
+        if (state.activeTasks.length === 0) {
+          drawText('✓ PRÊT', wx + ww / 2, wy + 29, '#56d99a', FONT_4X6, 'center');
+        } else {
+          const shown = state.activeTasks.slice(0, 3);
+          for (let i = 0; i < shown.length; i++) {
+            const t = shown[i];
+            const ly = wy + 17 + i * 11;
+            const isRunning = t.status === 'running';
+            const prefix = isRunning ? '▸' : '•';
+            const label = t.type === 'theme'
+              ? 'LUMIÈRE'
+              : t.type === 'subscribe'
+                ? 'REGISTRE'
+                : 'CATALOG.';
+            const col = t.type === 'theme'
+              ? '#ffd966'
+              : t.type === 'subscribe'
+                ? '#ff8585'
+                : '#7ec2ff';
+            if (isRunning) {
+              px(wx + 3, ly - 1, ww - 6, 9, 'rgba(255,255,255,0.08)');
+            }
+            drawText(`${prefix} ${label}`, wx + 5, ly + 1, col, FONT_4X6, 'left');
+            if (!isRunning) {
+              drawText('...', wx + ww - 5, ly + 1, '#9ab0c4', FONT_4X6, 'right');
+            }
+          }
+          if (frozen) {
+            drawText('BLOQUÉ', wx + ww / 2, wy + 38, '#ff7a7a', FONT_4X6, 'center');
+          } else if (state.activeTasks.length > 3) {
+            drawText(`+${state.activeTasks.length - 3} FILE`, wx + ww - 5, wy + wh - 8, '#ffd966', FONT_4X6, 'right');
+          }
+        }
+      }
+
+      function drawLightSwitch(dark) {
+        const sx = 244;
+        const sy = 98;
+        if (dark) {
+          ctx.fillStyle = 'rgba(255, 214, 102, 0.18)';
+          ctx.fillRect(sx - 2, sy - 2, 12, 16);
+        }
+        drawPixelBox(sx, sy, 8, 12, dark ? '#5b617d' : '#f2ece0', '#292638');
+        if (!dark) {
+          px(sx + 2, sy + 2, 4, 4, '#fffdf7');
+          px(sx + 2, sy + 6, 4, 4, '#c7bda8');
+          px(sx + 3, sy + 3, 2, 1, '#48c78e');
+        } else {
+          px(sx + 2, sy + 2, 4, 4, '#3a3f57');
+          px(sx + 2, sy + 6, 4, 4, '#7d85a6');
+          px(sx + 3, sy + 8, 2, 1, '#ffd166');
+        }
+      }
+
+      function drawCabinet(dark) {
+        const cx = 374;
+        const cy = 104;
+        const cw = 38;
+        const ch = 70;
+        const wood = dark ? '#4d3b38' : '#9c663e';
+        const woodDark = dark ? '#322526' : '#6e4427';
+        const woodHi = dark ? '#634d48' : '#bd8255';
+        const shelfBg = dark ? '#241c21' : '#573620';
+
+        px(cx - 2, cy + ch - 2, cw + 4, 5, 'rgba(0,0,0,0.28)');
+        drawPixelBox(cx, cy, cw, ch, wood, '#241b26', woodHi, woodDark);
+
+        px(cx + 3, cy + 5, cw - 6, 17, shelfBg);
+        px(cx + 5, cy + 9, 4, 13, '#638068');
+        px(cx + 10, cy + 11, 4, 11, '#8c7651');
+        px(cx + 15, cy + 8, 5, 14, '#6d698f');
+        px(cx + 24, cy + 13, 8, 9, '#a69880');
+
+        px(cx + 3, cy + 26, cw - 6, 20, shelfBg);
+
+        if (state.registerOnShelf) {
+          drawPixelBox(cx + 5, cy + 30, 12, 16, '#d94e4e', '#4d1920', '#ff8c85', '#96292e');
+          px(cx + 7, cy + 33, 8, 2, '#ffe082');
+          px(cx + 7, cy + 37, 6, 1, '#f7b2ad');
+          px(cx + 7, cy + 39, 5, 1, '#f7b2ad');
+        } else {
+          px(cx + 6, cy + 31, 10, 14, 'rgba(217, 78, 78, 0.16)');
+          drawText('?', cx + 11, cy + 35, '#8c4b4e', FONT_4X6, 'center');
+        }
+
+        if (state.catalogueOnShelf) {
+          drawPixelBox(cx + 21, cy + 30, 12, 16, '#3c7ed6', '#193259', '#82bdff', '#245294');
+          px(cx + 23, cy + 33, 8, 2, '#ffffff');
+          px(cx + 23, cy + 37, 6, 1, '#a6d0ff');
+          px(cx + 23, cy + 39, 7, 1, '#a6d0ff');
+        } else {
+          px(cx + 22, cy + 31, 10, 14, 'rgba(60, 126, 214, 0.18)');
+          drawText('?', cx + 27, cy + 35, '#4b6c94', FONT_4X6, 'center');
+        }
+
+        px(cx + 3, cy + 50, 15, 16, woodDark);
+        px(cx + 20, cy + 50, 15, 16, woodDark);
+        px(cx + 4, cy + 51, 13, 14, wood);
+        px(cx + 21, cy + 51, 13, 14, wood);
+        px(cx + 15, cy + 56, 1, 4, '#e6c06e');
+        px(cx + 22, cy + 56, 1, 4, '#e6c06e');
+      }
+
+      function drawPhotocopier(dark) {
+        const px0 = 326;
+        const py0 = 132;
+        const body = dark ? '#7e8499' : '#ded8c8';
+        const bodyDark = dark ? '#565b6e' : '#b8b09c';
+        const hi = dark ? '#9ca3ba' : '#f5f1e6';
+
+        px(px0 - 2, py0 + 38, 36, 4, 'rgba(0,0,0,0.28)');
+        drawPixelBox(px0 + 2, py0 + 20, 28, 20, bodyDark, '#272536', body, '#3e3d4f');
+        px(px0 + 5, py0 + 24, 22, 6, body);
+        px(px0 + 13, py0 + 26, 6, 2, '#5e5b6e');
+        px(px0 + 5, py0 + 32, 22, 6, body);
+        px(px0 + 13, py0 + 34, 6, 2, '#5e5b6e');
+
+        drawPixelBox(px0, py0 + 6, 32, 15, body, '#272536', hi, bodyDark);
+
+        px(px0 + 20, py0 + 9, 9, 5, '#2b3042');
+        const led = state.copierActive
+          ? (Math.floor(state.time * 10) % 2 === 0 ? '#52ff9a' : '#268751')
+          : '#49d68e';
+        px(px0 + 22, py0 + 11, 2, 2, led);
+        px(px0 + 26, py0 + 11, 2, 2, '#5294e8');
+
+        drawPixelBox(px0 + 1, py0 + 1, 30, 5, hi, '#272536', '#ffffff', bodyDark);
+
+        if (state.copierActive) {
+          const sx = px0 + 3 + Math.round(state.copierScanPos * 22);
+          px(px0 + 2, py0 + 5, 28, 2, '#1d543a');
+          px(sx, py0 + 5, 5, 2, '#5effa4');
+          ctx.fillStyle = 'rgba(94, 255, 164, 0.25)';
+          ctx.fillRect(sx - 2, py0 + 3, 9, 6);
+        }
+
+        px(px0 - 5, py0 + 14, 5, 2, '#525063');
+        if (state.copierPaperOut > 0) {
+          const pw = Math.max(2, Math.round(state.copierPaperOut * 7));
+          px(px0 - 1 - pw, py0 + 12, pw, 2, '#ffffff');
+        }
+      }
+
+      function drawEmployeeArea(dark) {
+        if (state.mode === 1) {
+          const lx = 286;
+          const ly = 148;
+          px(lx + 1, ly + 18, 12, 3, 'rgba(0,0,0,0.22)');
+          drawPixelBox(lx + 2, ly + 10, 10, 9, '#b86240', '#2b1e26', '#d6825e', '#803d26');
+          px(lx + 5, ly + 4, 4, 6, '#3b9c64');
+          px(lx + 2, ly + 5, 4, 4, '#2f8252');
+          px(lx + 8, ly + 5, 4, 4, '#4eb578');
+          px(lx + 4, ly + 1, 6, 4, '#4eb578');
+          return;
+        }
+
+        const drawMiniDesk = (cx, accentColor, label, queueCount) => {
+          const dx = cx - 13;
+          const dy = 146;
+          px(cx - 5, dy - 6, 10, 8, '#363b52');
+          px(cx - 4, dy - 5, 8, 6, '#4c5373');
+          px(dx - 1, dy + 22, 28, 4, 'rgba(0,0,0,0.25)');
+          const topCol = dark ? '#594745' : '#b88656';
+          const frontCol = dark ? '#3e3338' : '#91643c';
+          drawPixelBox(dx, dy + 4, 26, 18, frontCol, '#241d2b', topCol, '#2e242c');
+          drawPixelBox(dx - 1, dy, 28, 5, topCol, '#241d2b', dark ? '#755f5c' : '#d6a574');
+
+          px(cx - 8, dy + 9, 16, 9, '#221e2e');
+          px(cx - 7, dy + 10, 14, 7, accentColor);
+          drawText(label, cx, dy + 11, '#191724', FONT_4X6, 'center');
+
+          if (queueCount > 0) {
+            px(dx + 19, dy - 3, 6, 3, '#3c4054');
+            for (let q = 0; q < Math.min(queueCount, 3); q++) {
+              px(dx + 20, dy - 5 - q * 2, 4, 2, '#fff9e6');
+            }
+          }
+        };
+
+        if (state.mode === 2) {
+          drawMiniDesk(STATIONS.emp1DeskMode2.x, '#4cd4a0', 'E1', state.workerQueue.length);
+        } else if (state.mode === 3) {
+          drawMiniDesk(STATIONS.emp1DeskMode3.x, '#4cd4a0', 'E1', 0);
+          drawMiniDesk(STATIONS.emp2DeskMode3.x, '#f2a944', 'E2', state.workerQueue.length);
+        }
+      }
+
+      function drawJsDesk(dark) {
+        const dx = 182;
+        const dy = 146;
+        px(196, dy - 7, 12, 9, '#2b3042');
+        px(197, dy - 6, 10, 7, '#434b66');
+        px(dx - 2, dy + 22, 46, 5, 'rgba(0,0,0,0.28)');
+
+        const topCol = dark ? '#634d46' : '#c9935b';
+        const frontCol = dark ? '#453636' : '#9e6c3d';
+        drawPixelBox(dx, dy + 4, 42, 19, frontCol, '#241c29', topCol, '#362729');
+        drawPixelBox(dx - 2, dy, 46, 5, topCol, '#241c29', dark ? '#82675e' : '#e3b27d');
+
+        drawPixelBox(dx + 12, dy + 9, 18, 9, '#f2cc66', '#3b2b18', '#fff0a6', '#b88b2e');
+        drawText('J.S', dx + 21, dy + 11, '#261d12', FONT_4X6, 'center');
+
+        px(dx + 34, dy - 2, 6, 2, '#c99c3c');
+        px(dx + 36, dy - 8, 2, 6, '#c99c3c');
+        px(dx + 33, dy - 11, 8, 4, '#2f8f67');
+        px(dx + 34, dy - 10, 6, 2, '#47b887');
+        if (dark) {
+          px(dx + 35, dy - 7, 4, 1, '#fff3a8');
+          ctx.fillStyle = 'rgba(255, 224, 130, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(dx + 33, dy - 7);
+          ctx.lineTo(dx + 41, dy - 7);
+          ctx.lineTo(dx + 48, dy + 6);
+          ctx.lineTo(dx + 24, dy + 6);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        px(dx + 4, dy - 4, 4, 4, '#eef2f7');
+        px(dx + 8, dy - 3, 1, 2, '#eef2f7');
+        if (Math.floor(state.time * 2.5) % 2 === 0) {
+          px(dx + 5, dy - 6, 1, 1, dark ? '#7e89ab' : '#bfb8ab');
+        } else {
+          px(dx + 6, dy - 7, 1, 1, dark ? '#7e89ab' : '#bfb8ab');
+        }
+      }
+
+      function drawProjector(dark) {
+        const rx = 152;
+        const ry = 140;
+
+        px(rx - 1, ry + 29, 24, 4, 'rgba(0,0,0,0.28)');
+        drawPixelBox(rx + 2, ry + 14, 18, 16, dark ? '#454a61' : '#80879e', '#222030');
+        px(rx + 4, ry + 29, 3, 2, '#1d1b29');
+        px(rx + 15, ry + 29, 3, 2, '#1d1b29');
+
+        drawPixelBox(rx + 1, ry + 5, 20, 10, dark ? '#6e758f' : '#c9cedb', '#222030', '#edf0f7', '#585d73');
+        px(rx + 5, ry + 4, 12, 2, state.projectorHasCopy ? '#fff2a6' : '#85b7d9');
+
+        px(rx + 17, ry - 9, 2, 14, '#5a6078');
+        drawPixelBox(rx + 11, ry - 11, 8, 6, '#3e4459', '#1e1d2b');
+        px(rx + 10, ry - 9, 2, 3, state.projectorHasCopy ? '#ffe878' : '#7385a8');
+
+        if (state.projectorHasCopy) {
+          px(rx + 6, ry + 3, 10, 2, '#ffffff');
+          px(rx + 8, ry + 3, 6, 1, '#5ca4ff');
+
+          const beamAlpha = state.projectorBeamFlash > 0
+            ? 0.42
+            : (dark ? 0.28 : 0.18);
+          ctx.fillStyle = `rgba(255, 232, 128, ${beamAlpha})`;
+          ctx.beginPath();
+          ctx.moveTo(rx + 10, ry - 9);
+          ctx.lineTo(144, ry - 20);
+          ctx.lineTo(144, ry + 6);
+          ctx.lineTo(rx + 10, ry - 6);
+          ctx.closePath();
+          ctx.fill();
+
+          px(144, ry - 18, 2, 22, state.projectorBeamFlash > 0 ? '#fff5b8' : 'rgba(255, 238, 153, 0.65)');
+        }
+      }
+
+      // ============================================================
+      // 13. EXPRESSIVE PIXEL-ART CHARACTER SPRITE RENDERER
+      // ============================================================
+      function drawCharacter(char) {
+        const cx = Math.round(char.x);
+        const cy = Math.round(char.y);
+        const p = char.palette;
+        const walking = char.state === 'working' && (
+          char.steps[char.stepIndex]?.kind === 'walk' ||
+          char.steps[char.stepIndex]?.kind === 'returnHome'
+        );
+
+        const idleBob = !walking ? (Math.sin(state.time * 3.2 + (char.id === 'js' ? 0 : 1.7)) > 0.65 ? 1 : 0) : 0;
+        const walkStep = walking ? Math.floor(char.walkPhase) % 4 : 0;
+        const walkBob = walking && (walkStep === 1 || walkStep === 3) ? -1 : 0;
+        const yOff = idleBob + walkBob;
+
+        if (!char.sitting) {
+          px(cx - 5, cy + 1, 10, 3, 'rgba(0,0,0,0.28)');
+          let lLegY = 0;
+          let rLegY = 0;
+          let lLegX = -3;
+          let rLegX = 1;
+          if (walking) {
+            if (walkStep === 1) { lLegX = -4; rLegX = 2; lLegY = -1; }
+            else if (walkStep === 3) { lLegX = -2; rLegX = 0; rLegY = -1; }
+          }
+          px(cx + lLegX, cy - 6 + lLegY, 3, 6, p.pants);
+          px(cx + rLegX, cy - 6 + rLegY, 3, 6, p.pants);
+          px(cx + lLegX, cy - 1 + lLegY, 3, 2, p.shoes);
+          px(cx + rLegX, cy - 1 + rLegY, 3, 2, p.shoes);
+        }
+
+        const torsoY = cy - 13 + yOff;
+        px(cx - 5, torsoY, 10, 8, '#221d2b');
+        px(cx - 4, torsoY + 1, 8, 6, p.shirt);
+        if (p.tie) {
+          px(cx - 1, torsoY + 1, 2, 5, p.tie);
+        }
+
+        const dir = char.facing;
+        const isWriting = char.state === 'working' && char.steps[char.stepIndex]?.kind === 'writeRegister';
+        if (char.carry || isWriting) {
+          px(cx + dir * 3, torsoY + 2, 3, 3, p.shirt);
+          px(cx + dir * 5, torsoY + 2, 2, 2, p.skin);
+        } else if (char.armRaise > 0) {
+          px(cx + dir * 4, torsoY - 2, 2, 5, p.shirt);
+          px(cx + dir * 4, torsoY - 3, 2, 2, p.skin);
+          px(cx - dir * 5, torsoY + 2, 2, 4, p.shirt);
+        } else {
+          const swing = walking ? (walkStep === 1 ? 1 : walkStep === 3 ? -1 : 0) : 0;
+          px(cx - 6, torsoY + 2 + swing, 2, 4, p.shirt);
+          px(cx - 6, torsoY + 6 + swing, 2, 1, p.skin);
+          px(cx + 4, torsoY + 2 - swing, 2, 4, p.shirt);
+          px(cx + 4, torsoY + 6 - swing, 2, 1, p.skin);
+        }
+
+        const headY = cy - 22 + yOff;
+        px(cx - 5, headY, 10, 9, '#221d2b');
+        px(cx - 4, headY + 1, 8, 7, p.skin);
+
+        px(cx - 4, headY, 8, 3, p.hair);
+        if (p.curly) {
+          px(cx - 5, headY + 1, 2, 3, p.hair);
+          px(cx + 3, headY + 1, 2, 3, p.hair);
+          px(cx - 3, headY - 1, 6, 2, p.hair);
+        } else if (p.ponytail) {
+          px(cx - dir * 5, headY + 2, 2, 4, p.hair);
+          px(cx - 4, headY + 2, 2, 2, p.hair);
+          px(cx + 2, headY + 2, 2, 2, p.hair);
+        } else {
+          px(cx - 4, headY + 2, 2, 2, p.hair);
+          px(cx + 3, headY + 2, 1, 2, p.hair);
+        }
+
+        const eyeShift = dir > 0 ? 1 : 0;
+        if (!char.isBlinking) {
+          px(cx - 3 + eyeShift, headY + 4, 1, 2, '#1f1c2b');
+          px(cx + 1 + eyeShift, headY + 4, 1, 2, '#1f1c2b');
+        } else {
+          px(cx - 3 + eyeShift, headY + 5, 1, 1, '#5e493e');
+          px(cx + 1 + eyeShift, headY + 5, 1, 1, '#5e493e');
+        }
+
+        if (p.glasses) {
+          px(cx - 4 + eyeShift, headY + 4, 3, 1, '#4c658a');
+          px(cx + eyeShift, headY + 4, 3, 1, '#4c658a');
+          px(cx - 1 + eyeShift, headY + 4, 1, 1, '#4c658a');
+        }
+
+        if (char.carry === 'register') {
+          const rx = cx + (dir > 0 ? 4 : -11);
+          const ry = torsoY;
+          if (isWriting) {
+            drawPixelBox(rx - 1, ry, 10, 7, '#fff7e6', '#8a232b');
+            px(rx + 4, ry + 1, 1, 5, '#d94e4e');
+            const penX = rx + 1 + Math.floor((state.time * 12) % 6);
+            px(penX, ry + 2 + (Math.floor(state.time * 6) % 2), 2, 2, '#283655');
+          } else {
+            drawPixelBox(rx, ry, 7, 8, '#d94e4e', '#4d1920', '#ff8c85');
+            px(rx + 2, ry + 2, 3, 1, '#ffe082');
+          }
+        } else if (char.carry === 'catalogue') {
+          const rx = cx + (dir > 0 ? 4 : -11);
+          const ry = torsoY;
+          drawPixelBox(rx, ry, 7, 8, '#3c7ed6', '#193259', '#82bdff');
+          px(rx + 2, ry + 2, 3, 1, '#ffffff');
+        } else if (char.carry === 'photocopy') {
+          const rx = cx + (dir > 0 ? 4 : -10);
+          const ry = torsoY + 1;
+          drawPixelBox(rx, ry, 6, 7, '#ffffff', '#4a556e');
+          px(rx + 1, ry + 2, 4, 1, '#5ca4ff');
+          px(rx + 1, ry + 4, 3, 1, '#8c96ad');
+        }
+
+        if (char.progress !== null) {
+          const pw = 24;
+          const bx = Math.min(VW - pw - 4, Math.max(148, cx - pw / 2));
+          const by = headY - 9;
+          px(bx - 1, by - 1, pw + 2, 6, '#1a1826');
+          px(bx, by, pw, 4, '#36324d');
+          px(bx, by, Math.round(pw * char.progress), 4, '#5ce0a3');
+        }
+
+        if (char.speech) {
+          const tw = measureText(char.speech.text, FONT_4X6) + 6;
+          const bx = Math.min(VW - tw - 3, Math.max(147, Math.round(cx - tw / 2)));
+          const by = headY - (char.progress !== null ? 21 : 13);
+          drawPixelBox(bx, by, tw, 10, '#1c1a2b', char.speech.color);
+          drawText(char.speech.text, bx + tw / 2, by + 2, char.speech.color, FONT_4X6, 'center');
+        }
+      }
+
+      // ============================================================
+      // 14. MAIN RENDER PASS
+      // ============================================================
+      function render() {
+        drawOfficeRoom();
+
+        const allChars = [state.js, ...state.employees].filter(Boolean);
+        allChars.sort((a, b) => a.y - b.y);
+        for (const c of allChars) {
+          drawCharacter(c);
+        }
+
+        if (state.lightFlash > 0) {
+          ctx.fillStyle = state.darkMode
+            ? `rgba(15, 18, 35, ${state.lightFlash * 1.4})`
+            : `rgba(255, 250, 220, ${state.lightFlash * 1.6})`;
+          ctx.fillRect(144, 0, VW - 144, VH);
+        }
+
+        drawCutawayWall();
+        drawPhone();
+
+        for (const pop of state.popups) {
+          const alpha = Math.min(1, pop.timer / 0.35);
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          const tw = measureText(pop.text, FONT_4X6) + 6;
+          const bx = Math.max(4, Math.min(VW - tw - 4, Math.round(pop.x - tw / 2)));
+          const by = Math.max(4, Math.round(pop.y));
+          px(bx, by, tw, 9, '#191724');
+          drawText(pop.text, bx + tw / 2, by + 2, pop.color, FONT_4X6, 'center');
+          ctx.restore();
+        }
+      }
+
+      // ============================================================
+      // 15. RESPONSIVE HEIGHT-BASED FIXED-RATIO LAYOUT
+      // ============================================================
+      function layoutCanvas() {
+        const rect = stageEl.getBoundingClientRect();
+        const availW = Math.max(1, rect.width);
+        const availH = Math.max(1, rect.height);
+
+        const scaleByHeight = availH / VH;
+        const maxScaleForPhone = availW / PHONE_ZONE_W;
+        const scale = Math.min(scaleByHeight, maxScaleForPhone);
+
+        const renderW = Math.round(VW * scale);
+        const renderH = Math.round(VH * scale);
+
+        canvas.style.width = `${renderW}px`;
+        canvas.style.height = `${renderH}px`;
+
+        const top = Math.max(0, Math.floor((availH - renderH) / 2));
+        const left = renderW <= availW ? Math.floor((availW - renderW) / 2) : 0;
+
+        canvas.style.left = `${left}px`;
+        canvas.style.top = `${top}px`;
+      }
+
+      const resizeObserver = new ResizeObserver(layoutCanvas);
+      resizeObserver.observe(stageEl);
+      window.addEventListener('resize', layoutCanvas);
+
+      // ============================================================
+      // 16. POINTER & HIT-TESTING INTERACTION
+      // ============================================================
+      function clientToVirtual(clientX, clientY) {
+        const r = canvas.getBoundingClientRect();
+        return {
+          vx: ((clientX - r.left) / r.width) * VW,
+          vy: ((clientY - r.top) / r.height) * VH
+        };
+      }
+
+      function hitRect(vx, vy, rect) {
+        return vx >= rect.x && vx <= rect.x + rect.w && vy >= rect.y && vy <= rect.y + rect.h;
+      }
+
+      function getInteractiveHit(vx, vy) {
+        for (const btn of FLOOR_BTNS) {
+          if (hitRect(vx, vy, btn)) return btn.id;
+        }
+        if (hitRect(vx, vy, UI_RECTS.theme)) return 'theme';
+        if (hitRect(vx, vy, UI_RECTS.subscribe)) return 'subscribe';
+        if (hitRect(vx, vy, UI_RECTS.catalogue)) return 'catalogue';
+        if (hitRect(vx, vy, UI_RECTS.burger)) return 'burger';
+        return null;
+      }
+
+      function isFloorBtnId(id) {
+        return id === 'mode1' || id === 'mode2' || id === 'mode3' || id === 'reset';
+      }
+
+      function updateHoverState(clientX, clientY) {
+        const { vx, vy } = clientToVirtual(clientX, clientY);
+        const hit = getInteractiveHit(vx, vy);
+        state.hoveredHit = hit;
+
+        const frozen = isUiFrozen();
+        if (isFloorBtnId(hit)) {
+          canvas.style.cursor = 'pointer';
+        } else if (vx >= 14 && vx <= 122 && vy >= 21 && vy <= 219 && frozen) {
+          canvas.style.cursor = 'not-allowed';
+        } else if (hit && hit !== 'burger') {
+          canvas.style.cursor = 'pointer';
+        } else {
+          canvas.style.cursor = 'default';
+        }
+      }
+
+      canvas.addEventListener('pointermove', (e) => {
+        updateHoverState(e.clientX, e.clientY);
+      });
+
+      canvas.addEventListener('pointerleave', () => {
+        state.hoveredHit = null;
+        state.pressedHit = null;
+      });
+
+      canvas.addEventListener('pointerdown', (e) => {
+        const { vx, vy } = clientToVirtual(e.clientX, e.clientY);
+        const hit = getInteractiveHit(vx, vy);
+        state.pressedHit = hit;
+
+        // Office floor buttons work at all times
+        const floorBtn = FLOOR_BTNS.find(b => b.id === hit);
+        if (floorBtn) {
+          if (floorBtn.mode) {
+            setMode(floorBtn.mode);
+          } else if (floorBtn.action === 'reset') {
+            resetSimulation(true);
+            SFX.click();
+          }
+          return;
+        }
+
+        // Phone buttons
+        if (hit === 'theme') {
+          enqueueUserRequest('theme', vx, vy);
+        } else if (hit === 'subscribe') {
+          enqueueUserRequest('subscribe', vx, vy);
+        } else if (hit === 'catalogue') {
+          enqueueUserRequest('catalogue', vx, vy);
+        } else if (hit === 'burger') {
+          if (isUiFrozen()) {
+            SFX.blocked();
+            state.phoneFreezeShake = 0.35;
+            state.phoneFreezeFlash = 0.7;
+            addPopup(vx, vy - 4, 'FIGÉ !', '#ff6b6b', 0.85);
+          } else {
+            state.burgerWiggle = 0.25;
+            SFX.click();
+          }
+        }
+      });
+
+      window.addEventListener('pointerup', () => {
+        state.pressedHit = null;
+      });
+
+      // ============================================================
+      // 17. BOOT & ANIMATION LOOP
+      // ============================================================
+      resetSimulation(false);
+      layoutCanvas();
+
+      let lastTime = performance.now();
+      function frame(now) {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+        update(dt);
+        render();
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
