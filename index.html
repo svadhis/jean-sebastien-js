@@ -391,7 +391,6 @@
           blinkTimer: 1.5 + Math.random() * 2.5,
           isBlinking: false,
           armRaise: 0,
-          speech: null,
           progress: null
         };
       }
@@ -483,8 +482,7 @@
         js: null,
         employees: [],
 
-        packets: [],
-        popups: []
+        packets: []
       };
 
       function initCharactersForMode(mode) {
@@ -534,7 +532,6 @@
         state.activeTasks = [];
         state.nextWorkerIdx = 0;
         state.packets = [];
-        state.popups = [];
         initCharactersForMode(state.mode);
       }
 
@@ -567,10 +564,6 @@
       // Counts active + queued async tasks of a given type (only relevant when UI is NOT frozen)
       function countTasksOfType(type) {
         return state.activeTasks.filter(t => t.type === type && t.status !== 'done').length;
-      }
-
-      function addPopup(x, y, text, color, duration = 0.95) {
-        state.popups.push({ x, y, text, color, timer: duration, maxTimer: duration });
       }
 
       function spawnCablePacket(type) {
@@ -698,8 +691,6 @@
           char.sitting = true;
           char.facing = 1;
           char.armRaise = 1;
-          const icon = step.task.type === 'subscribe' ? '→ REGISTRE' : '→ CATALOG.';
-          char.speech = { text: icon, color: step.task.type === 'subscribe' ? '#ff857a' : '#7ec0ff', timer: 0.8 };
           SFX.delegate();
         } else if (step.kind === 'flipSwitch') {
           // Interrupteur directement derrière JS : il l'actionne sans se lever !
@@ -712,7 +703,6 @@
           state.lightFlash = 0.22;
           state.switchAnimTimer = 0.35;
           SFX.lightSwitch(state.darkMode);
-          addPopup(STATIONS.switchPos.x, 104, 'CLIC!', '#ffe484', 0.65);
         } else if (step.kind === 'takeRegister') {
           char.facing = 1;
           char.armRaise = 1;
@@ -720,7 +710,6 @@
           char.carry = 'register';
         } else if (step.kind === 'writeRegister') {
           char.facing = -1;
-          char.speech = { text: 'ÉCRITURE...', color: '#ff9d94', timer: step.duration };
         } else if (step.kind === 'putRegister') {
           char.facing = 1;
           char.armRaise = 1;
@@ -731,8 +720,6 @@
           state.subscribers += 1;
           state.phoneSubToast = 1.8;
           SFX.success();
-          char.speech = { text: 'INSCRIT ✓', color: '#6ff0b3', timer: 0.9 };
-          addPopup(68, 134, '+1 ABONNÉ ✓', '#5ce0a3', 1.15);
         } else if (step.kind === 'takeCatalogue') {
           char.facing = 1;
           char.armRaise = 1;
@@ -747,12 +734,10 @@
           state.copierActive = true;
           state.copierScanPos = 0;
           state.copierPaperOut = 0;
-          char.speech = { text: 'COPIE...', color: '#8ad0ff', timer: step.duration };
           SFX.copier();
         } else if (step.kind === 'photocopyFail') {
           char.facing = -1;
           state.copierFailFlash = step.duration;
-          char.speech = { text: 'EN PANNE !', color: '#ff7878', timer: step.duration + 0.15 };
           SFX.copierFail();
         } else if (step.kind === 'putCatalogueKeepCopy') {
           char.facing = 1;
@@ -770,7 +755,6 @@
           char.armRaise = 1;
           state.errorSlideOnDesk = false;
           char.carry = 'errorSlide';
-          char.speech = { text: 'SLIDE HS', color: '#ff8585', timer: 0.85 };
         } else if (step.kind === 'placeProjector') {
           char.facing = -1;
           char.armRaise = 1;
@@ -781,7 +765,6 @@
           state.catalogueEdition += 1;
           state.phoneCatFlash = 0.85;
           SFX.projector();
-          addPopup(STATIONS.projector.x, 122, 'PROJETÉ !', '#ffe58f', 0.9);
         } else if (step.kind === 'placeErrorProjector') {
           char.facing = -1;
           char.armRaise = 1;
@@ -790,7 +773,6 @@
           state.projectorBeamFlash = 0.95;
           state.phoneCatFlash = 0.85;
           SFX.errorProjector();
-          addPopup(STATIONS.projector.x, 122, 'EN PANNE !', '#ff7878', 0.95);
         }
       }
 
@@ -826,7 +808,6 @@
         // Prevent runaway spam
         if (state.activeTasks.length >= 10) {
           SFX.blocked();
-          addPopup(clickVx || 68, clickVy || 90, 'FILE PLEINE', '#ff7a70', 0.8);
           return;
         }
 
@@ -882,7 +863,6 @@
             if (!chosenEmp) break;
 
             const task = state.workerQueue.shift();
-            chosenEmp.speech = { text: 'OK !', color: '#ffe58f', timer: 0.45 };
             const steps = task.type === 'subscribe'
               ? buildSubscribeTaskSteps(true)
               : buildCatalogueTaskSteps();
@@ -904,11 +884,6 @@
             char.isBlinking = true;
             char.blinkTimer = 0.12;
           }
-        }
-
-        if (char.speech) {
-          char.speech.timer -= dt;
-          if (char.speech.timer <= 0) char.speech = null;
         }
 
         if (char.state !== 'working') return;
@@ -950,8 +925,6 @@
           if (available) {
             char.stepIndex++;
             initCurrentStep(char);
-          } else if (!char.speech) {
-            char.speech = { text: 'ATTEND...', color: '#ffe08a', timer: 0.6 };
           }
         } else {
           char.stepTimer += dt;
@@ -1002,13 +975,6 @@
           p.progress += dt * 4.5;
           p.x = 128 + p.progress * 24;
           if (p.progress >= 1) state.packets.splice(i, 1);
-        }
-
-        for (let i = state.popups.length - 1; i >= 0; i--) {
-          const pop = state.popups[i];
-          pop.timer -= dt;
-          pop.y -= dt * 12;
-          if (pop.timer <= 0) state.popups.splice(i, 1);
         }
 
         updateCharacter(state.js, dt);
@@ -1324,44 +1290,16 @@
           }
         }
 
-        // --- CLEAR VISUAL DIFFERENCE: FROZEN UI (JS busy) vs ASYNC RUNNING (Employee busy, JS free) ---
-        const empWorking = state.employees.some(e => e.state === 'working');
-
+        // Subtle frost veil when UI is frozen (no text banner)
         if (frozen) {
-          // Frosty translucent veil over the entire frozen screen!
           ctx.fillStyle = dark ? 'rgba(120, 175, 225, 0.22)' : 'rgba(135, 185, 225, 0.28)';
           ctx.fillRect(sx, sy, sw, sh);
 
-          // Subtle pixel frost corners
           const fc = '#b8e4ff';
           px(sx, sy, 5, 1, fc); px(sx, sy, 1, 5, fc);
           px(sx + sw - 5, sy, 5, 1, fc); px(sx + sw - 1, sy, 1, 5, fc);
           px(sx, sy + sh - 1, 5, 1, fc); px(sx, sy + sh - 5, 1, 5, fc);
           px(sx + sw - 5, sy + sh - 1, 5, 1, fc); px(sx + sw - 1, sy + sh - 5, 1, 5, fc);
-
-          // Red flash border if user attempts to click while frozen
-          if (state.phoneFreezeFlash > 0) {
-            px(sx, sy, sw, 2, '#ff5c5c');
-            px(sx, sy + sh - 2, sw, 2, '#ff5c5c');
-            px(sx, sy, 2, sh, '#ff5c5c');
-            px(sx + sw - 2, sy, 2, sh, '#ff5c5c');
-          }
-
-          // Frozen pill banner at bottom of screen
-          px(sx + 6, sy + sh - 16, sw - 12, 13, '#1b2638');
-          px(sx + 7, sy + sh - 15, sw - 14, 11, '#c93844');
-          const jsQ = state.jsQueue.length;
-          const frozenLabel = jsQ > 0 ? `UI FIGÉE (+${jsQ})` : 'UI FIGÉE';
-          drawText(frozenLabel, sx + sw / 2, sy + sh - 12, '#fff5f5', FONT_4X6, 'center');
-        } else if (empWorking) {
-          // Subtle non-blocking green/cyan activity pill at very bottom (UI stays 100% live!)
-          const pulse = Math.floor(state.time * 4) % 2 === 0;
-          px(sx + 6, sy + sh - 15, sw - 12, 12, '#14262b');
-          px(sx + 7, sy + sh - 14, sw - 14, 10, '#1e5c52');
-          px(sx + 10, sy + sh - 10, 3, 3, pulse ? '#6ef7b8' : '#30a878');
-          const qLen = state.workerQueue.length;
-          const label = qLen > 0 ? `EN COURS (+${qLen})` : 'EN COURS...';
-          drawText(label, sx + sw / 2 + 3, sy + sh - 11, '#d9fff0', FONT_4X6, 'center');
         }
 
         px(bx + 42, by + bh - 8, 36, 3, '#575275');
@@ -2073,14 +2011,6 @@
           px(bx, by, pw, 4, '#36324d');
           px(bx, by, Math.round(pw * char.progress), 4, '#5ce0a3');
         }
-
-        if (char.speech) {
-          const tw = measureText(char.speech.text, FONT_4X6) + 6;
-          const bx = Math.min(VW - tw - 3, Math.max(147, Math.round(cx - tw / 2)));
-          const by = headY - (char.progress !== null ? 21 : 13);
-          drawPixelBox(bx, by, tw, 10, '#1c1a2b', char.speech.color);
-          drawText(char.speech.text, bx + tw / 2, by + 2, char.speech.color, FONT_4X6, 'center');
-        }
       }
 
       function drawFlashlightBeam() {
@@ -2157,18 +2087,6 @@
 
         drawCutawayWall();
         drawPhone();
-
-        for (const pop of state.popups) {
-          const alpha = Math.min(1, pop.timer / 0.35);
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          const tw = measureText(pop.text, FONT_4X6) + 6;
-          const bx = Math.max(4, Math.min(VW - tw - 4, Math.round(pop.x - tw / 2)));
-          const by = Math.max(4, Math.round(pop.y));
-          px(bx, by, tw, 9, '#191724');
-          drawText(pop.text, bx + tw / 2, by + 2, pop.color, FONT_4X6, 'center');
-          ctx.restore();
-        }
       }
 
       // ============================================================
@@ -2276,10 +2194,8 @@
           state.copierBroken = !state.copierBroken;
           if (state.copierBroken) {
             SFX.blocked();
-            addPopup(342, 122, 'EN PANNE !', '#ff7878', 0.9);
           } else {
             SFX.click();
-            addPopup(342, 122, 'OK ✓', '#5ce0a3', 0.85);
           }
           return;
         }
