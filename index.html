@@ -2087,31 +2087,34 @@
         const flTarget = getFlashlightTarget();
         if (!flTarget || !state.js) return;
 
+        const btn = UI_RECTS[flTarget];
+        if (!btn) return;
+
         const cx = Math.round(state.js.x);
         const cy = Math.round(state.js.y);
         const tipX = cx - 15;
         const tipY = flTarget === 'subscribe' ? cy - 13 : cy - 11;
 
-        // Real button center & vertical span inside the phone
-        const targetX = 68;
-        const btnTopY = flTarget === 'subscribe' ? 79 : 109;
-        const btnBotY = flTarget === 'subscribe' ? 101 : 131;
-
-        // Clip the ray cone at the cutaway wall (x = 144) preserving exact angle & distance
+        // Top ray aims at button's top-right corner; bottom ray aims at button's bottom-left corner
         const wallX = 144;
-        const t = (tipX - wallX) / (tipX - targetX);
-        const wallTopY = (tipY - 1) + (btnTopY - (tipY - 1)) * t;
-        const wallBotY = (tipY + 2) + (btnBotY - (tipY + 2)) * t;
-        const coreTopY = tipY + (btnTopY + 5 - tipY) * t;
-        const coreBotY = (tipY + 1) + (btnBotY - 5 - (tipY + 1)) * t;
+        const topOriginY = tipY - 1;
+        const botOriginY = tipY + 2;
+        const tTop = (tipX - wallX) / (tipX - (btn.x + btn.w));
+        const tBot = (tipX - wallX) / (tipX - btn.x);
+
+        const wallTopY = topOriginY + (btn.y - topOriginY) * tTop;
+        const wallBotY = botOriginY + ((btn.y + btn.h) - botOriginY) * tBot;
+        const beamH = wallBotY - wallTopY;
+        const coreTopY = wallTopY + beamH * 0.22;
+        const coreBotY = wallBotY - beamH * 0.22;
 
         const alpha = state.darkMode ? 0.34 : 0.24;
         ctx.fillStyle = `rgba(255, 236, 138, ${alpha})`;
         ctx.beginPath();
-        ctx.moveTo(tipX, tipY - 1);
+        ctx.moveTo(tipX, topOriginY);
         ctx.lineTo(wallX, wallTopY);
         ctx.lineTo(wallX, wallBotY);
-        ctx.lineTo(tipX, tipY + 2);
+        ctx.lineTo(tipX, botOriginY);
         ctx.closePath();
         ctx.fill();
 
@@ -2125,9 +2128,9 @@
         ctx.closePath();
         ctx.fill();
 
-        // Bright spot where flashlight hits the cutaway wall on that exact ray
+        // Bright spot where flashlight hits the cutaway wall
         const spotY = Math.round(wallTopY);
-        const spotH = Math.max(2, Math.round(wallBotY - wallTopY));
+        const spotH = Math.max(2, Math.round(beamH));
         px(wallX, spotY, 2, spotH, '#fff2a6');
       }
 
