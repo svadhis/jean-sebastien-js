@@ -331,7 +331,8 @@
         burger: { x: 17, y: 24, w: 14, h: 12 },
         theme: { x: 33, y: 23, w: 17, h: 14 },
         subscribe: { x: 20, y: 78, w: 96, h: 24 },
-        catalogue: { x: 20, y: 108, w: 96, h: 24 }
+        catalogue: { x: 20, y: 108, w: 96, h: 24 },
+        speaker: { x: 42, y: 220, w: 52, h: 12 }
       };
 
       // Office floor control buttons: 1 - 2 - 3 - RESET
@@ -473,6 +474,8 @@
         burgerWiggle: 0,
         pressedHit: null,
         hoveredHit: null,
+        officeVisible: false,
+        officeSlide: 0, // 0 = hidden below viewport, 1 = visible next to phone
 
         jsQueue: [],
         workerQueue: [],
@@ -977,6 +980,16 @@
           if (p.progress >= 1) state.packets.splice(i, 1);
         }
 
+        const targetSlide = state.officeVisible ? 1 : 0;
+        if (state.officeSlide !== targetSlide) {
+          const step = dt * 2.4;
+          if (state.officeSlide < targetSlide) {
+            state.officeSlide = Math.min(1, state.officeSlide + step);
+          } else {
+            state.officeSlide = Math.max(0, state.officeSlide - step);
+          }
+        }
+
         updateCharacter(state.js, dt);
         for (const emp of state.employees) {
           updateCharacter(emp, dt);
@@ -1041,15 +1054,7 @@
         const frozen = isUiFrozen();
         const shakeX = state.phoneFreezeShake > 0 ? Math.round(Math.sin(state.time * 55) * 1.5) : 0;
 
-        px(0, 0, PHONE_ZONE_W, VH, '#232033');
-        ctx.fillStyle = '#29253b';
-        for (let py = 0; py < VH; py += 8) {
-          for (let px0 = 0; px0 < PHONE_ZONE_W; px0 += 8) {
-            if (((px0 + py) >> 3) % 2 === 0) {
-              ctx.fillRect(px0, py, 4, 4);
-            }
-          }
-        }
+        px(0, 0, PHONE_ZONE_W, VH, '#171522');
 
         px(11 + shakeX, 11, 120, 224, 'rgba(0,0,0,0.38)');
 
@@ -1302,7 +1307,17 @@
           px(sx + sw - 5, sy + sh - 1, 5, 1, fc); px(sx + sw - 1, sy + sh - 5, 1, 5, fc);
         }
 
-        px(bx + 42, by + bh - 8, 36, 3, '#575275');
+        // Bottom speaker grill (click to slide Jean-Sébastien's room up/down)
+        const spHover = state.hoveredHit === 'speaker';
+        const spPress = state.pressedHit === 'speaker';
+        const spY = by + bh - 8 + (spPress ? 1 : 0);
+        px(bx + 41, spY - 1, 38, 5, '#1a1826');
+        px(bx + 42, spY, 36, 3, spHover ? '#7871a1' : '#575275');
+        // Speaker grill dots
+        const dotCol = spHover ? '#2b2740' : '#232033';
+        for (let dx = 45; dx <= 74; dx += 4) {
+          px(bx + dx, spY + 1, 2, 1, dotCol);
+        }
       }
 
       // ============================================================
@@ -2064,28 +2079,44 @@
         px(wallX, spotY, 2, spotH, '#fff2a6');
       }
 
+      function getOfficeOffsetY() {
+        const t = state.officeSlide;
+        const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        return Math.round((1 - eased) * VH);
+      }
+
       // ============================================================
       // 14. MAIN RENDER PASS
       // ============================================================
       function render() {
-        drawOfficeRoom();
+        px(0, 0, VW, VH, '#171522');
 
-        const allChars = [state.js, ...state.employees].filter(Boolean);
-        allChars.sort((a, b) => a.y - b.y);
-        for (const c of allChars) {
-          drawCharacter(c);
+        const offsetY = getOfficeOffsetY();
+        if (offsetY < VH) {
+          ctx.save();
+          ctx.translate(0, offsetY);
+
+          drawOfficeRoom();
+
+          const allChars = [state.js, ...state.employees].filter(Boolean);
+          allChars.sort((a, b) => a.y - b.y);
+          for (const c of allChars) {
+            drawCharacter(c);
+          }
+
+          drawFlashlightBeam();
+
+          if (state.lightFlash > 0) {
+            ctx.fillStyle = state.darkMode
+              ? `rgba(15, 18, 35, ${state.lightFlash * 1.4})`
+              : `rgba(255, 250, 220, ${state.lightFlash * 1.6})`;
+            ctx.fillRect(144, 0, VW - 144, VH);
+          }
+
+          drawCutawayWall();
+          ctx.restore();
         }
 
-        drawFlashlightBeam();
-
-        if (state.lightFlash > 0) {
-          ctx.fillStyle = state.darkMode
-            ? `rgba(15, 18, 35, ${state.lightFlash * 1.4})`
-            : `rgba(255, 250, 220, ${state.lightFlash * 1.6})`;
-          ctx.fillRect(144, 0, VW - 144, VH);
-        }
-
-        drawCutawayWall();
         drawPhone();
       }
 
@@ -2134,10 +2165,13 @@
       }
 
       function getInteractiveHit(vx, vy) {
-        for (const btn of FLOOR_BTNS) {
-          if (hitRect(vx, vy, btn)) return btn.id;
+        if (state.officeVisible && state.officeSlide > 0.9) {
+          for (const btn of FLOOR_BTNS) {
+            if (hitRect(vx, vy, btn)) return btn.id;
+          }
+          if (hitRect(vx, vy, COPIER_BTN_RECT)) return 'copierBtn';
         }
-        if (hitRect(vx, vy, COPIER_BTN_RECT)) return 'copierBtn';
+        if (hitRect(vx, vy, UI_RECTS.speaker)) return 'speaker';
         if (hitRect(vx, vy, UI_RECTS.theme)) return 'theme';
         if (hitRect(vx, vy, UI_RECTS.subscribe)) return 'subscribe';
         if (hitRect(vx, vy, UI_RECTS.catalogue)) return 'catalogue';
@@ -2154,7 +2188,7 @@
         const hit = getInteractiveHit(vx, vy);
         state.hoveredHit = hit;
 
-        if (isFloorBtnId(hit) || hit === 'copierBtn') {
+        if (isFloorBtnId(hit) || hit === 'copierBtn' || hit === 'speaker') {
           canvas.style.cursor = 'pointer';
         } else if (hit && hit !== 'burger') {
           canvas.style.cursor = 'pointer';
@@ -2177,7 +2211,14 @@
         const hit = getInteractiveHit(vx, vy);
         state.pressedHit = hit;
 
-        // Office floor buttons work at all times
+        // Bottom phone speaker toggles Jean-Sébastien's office sliding up/down
+        if (hit === 'speaker') {
+          state.officeVisible = !state.officeVisible;
+          SFX.click();
+          return;
+        }
+
+        // Office floor buttons work whenever office is open
         const floorBtn = FLOOR_BTNS.find(b => b.id === hit);
         if (floorBtn) {
           if (floorBtn.mode) {
