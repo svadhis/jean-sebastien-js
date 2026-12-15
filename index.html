@@ -128,6 +128,15 @@
           playTone(440, 0.07, 'triangle', 0.04, 0);
           playTone(660, 0.09, 'triangle', 0.04, 0.06);
           playTone(880, 0.16, 'square', 0.035, 0.13);
+        },
+        copierFail() {
+          playTone(210, 0.1, 'sawtooth', 0.045, 0);
+          playTone(150, 0.12, 'sawtooth', 0.045, 0.11);
+          playTone(110, 0.18, 'sawtooth', 0.045, 0.24);
+        },
+        errorProjector() {
+          playTone(320, 0.09, 'square', 0.04, 0);
+          playTone(230, 0.16, 'sawtooth', 0.045, 0.09);
         }
       };
 
@@ -333,12 +342,16 @@
         { id: 'reset', label: 'RESET', x: 304, y: 209, w: 50, h: 17, action: 'reset' }
       ];
 
+      // Photocopier power/breakdown toggle button hitbox
+      const COPIER_BTN_RECT = { x: 339, y: 138, w: 18, h: 13 };
+
       // ============================================================
       // 5. SIMULATION STATE & TASK ENGINE
       // ============================================================
       const STATIONS = {
         jsDesk: { x: 202, y: 152 },
-        switchPos: { x: 248, y: 154 },
+        jsDeskSlide: { x: 214, y: 168 },
+        switchPos: { x: 211, y: 120 },
         emp1DeskMode2: { x: 292, y: 152 },
         empMode3Seats: [
           { x: 264, y: 152 },
@@ -441,11 +454,14 @@
         darkMode: false,
         subscribers: 0,
         catalogueEdition: 0,
-        projectorHasCopy: false,
+        projectorContent: 'none', // 'none' | 'catalogue' | 'error'
         projectorBeamFlash: 0,
         registerOnShelf: true,
         catalogueOnShelf: true,
+        errorSlideOnDesk: true,
+        copierBroken: false,
         copierActive: false,
+        copierFailFlash: 0,
         copierScanPos: 0,
         copierPaperOut: 0,
         wallFlash: 0,
@@ -496,11 +512,14 @@
         state.darkMode = false;
         state.subscribers = 0;
         state.catalogueEdition = 0;
-        state.projectorHasCopy = false;
+        state.projectorContent = 'none';
         state.projectorBeamFlash = 0;
         state.registerOnShelf = true;
         state.catalogueOnShelf = true;
+        state.errorSlideOnDesk = true;
+        state.copierBroken = false;
         state.copierActive = false;
+        state.copierFailFlash = 0;
         state.copierScanPos = 0;
         state.copierPaperOut = 0;
         state.wallFlash = 0;
@@ -536,6 +555,15 @@
         );
       }
 
+      // JS can shine his desk flashlight on S'ABONNER or CATALOGUE only when he is at his desk (not away working)
+      function getFlashlightTarget() {
+        if (!state.js || !state.js.sitting || isUiFrozen()) return null;
+        if (state.hoveredHit === 'subscribe' || state.hoveredHit === 'catalogue') {
+          return state.hoveredHit;
+        }
+        return null;
+      }
+
       // Counts active + queued async tasks of a given type (only relevant when UI is NOT frozen)
       function countTasksOfType(type) {
         return state.activeTasks.filter(t => t.type === type && t.status !== 'done').length;
@@ -561,9 +589,7 @@
       // ============================================================
       function buildLightTaskSteps() {
         return [
-          { kind: 'walk', x: STATIONS.switchPos.x, y: STATIONS.switchPos.y, viaLane: true },
-          { kind: 'flipSwitch', duration: 0.28 },
-          { kind: 'returnHome' }
+          { kind: 'flipSwitch', duration: 0.28 }
         ];
       }
 
@@ -599,6 +625,23 @@
           { kind: 'placeProjector', duration: 0.35 },
           { kind: 'returnHome' }
         ];
+      }
+
+      function switchToBrokenCopierFlow(char) {
+        state.copierActive = false;
+        state.copierPaperOut = 0;
+        const failSteps = [
+          { kind: 'photocopyFail', duration: 0.95 },
+          { kind: 'walk', x: STATIONS.cabinetCat.x, y: STATIONS.cabinetCat.y, viaLane: false },
+          { kind: 'putCatalogueOnly', duration: 0.3 },
+          { kind: 'walk', x: STATIONS.jsDeskSlide.x, y: STATIONS.jsDeskSlide.y, viaLane: true },
+          { kind: 'takeErrorSlide', duration: 0.32 },
+          { kind: 'walk', x: STATIONS.projector.x, y: STATIONS.projector.y, viaLane: true },
+          { kind: 'placeErrorProjector', duration: 0.35 },
+          { kind: 'returnHome' }
+        ];
+        char.steps.splice(char.stepIndex, char.steps.length - char.stepIndex, ...failSteps);
+        initCurrentStep(char);
       }
 
       function buildDelegateSteps(task) {
@@ -659,13 +702,17 @@
           char.speech = { text: icon, color: step.task.type === 'subscribe' ? '#ff857a' : '#7ec0ff', timer: 0.8 };
           SFX.delegate();
         } else if (step.kind === 'flipSwitch') {
+          // Interrupteur directement derrière JS : il l'actionne sans se lever !
+          char.sitting = true;
+          char.x = char.homeX;
+          char.y = char.homeY;
           char.facing = 1;
           char.armRaise = 1;
           state.darkMode = !state.darkMode;
           state.lightFlash = 0.22;
           state.switchAnimTimer = 0.35;
           SFX.lightSwitch(state.darkMode);
-          addPopup(STATIONS.switchPos.x, 92, 'CLIC!', '#ffe484', 0.65);
+          addPopup(STATIONS.switchPos.x, 104, 'CLIC!', '#ffe484', 0.65);
         } else if (step.kind === 'takeRegister') {
           char.facing = 1;
           char.armRaise = 1;
@@ -692,28 +739,58 @@
           state.catalogueOnShelf = false;
           char.carry = 'catalogue';
         } else if (step.kind === 'photocopy') {
+          if (state.copierBroken) {
+            switchToBrokenCopierFlow(char);
+            return;
+          }
           char.facing = -1;
           state.copierActive = true;
           state.copierScanPos = 0;
           state.copierPaperOut = 0;
           char.speech = { text: 'COPIE...', color: '#8ad0ff', timer: step.duration };
           SFX.copier();
+        } else if (step.kind === 'photocopyFail') {
+          char.facing = -1;
+          state.copierFailFlash = step.duration;
+          char.speech = { text: 'EN PANNE !', color: '#ff7878', timer: step.duration + 0.15 };
+          SFX.copierFail();
         } else if (step.kind === 'putCatalogueKeepCopy') {
           char.facing = 1;
           char.armRaise = 1;
           state.catalogueOnShelf = true;
           char.carry = 'photocopy';
           state.copierPaperOut = 0;
+        } else if (step.kind === 'putCatalogueOnly') {
+          char.facing = 1;
+          char.armRaise = 1;
+          state.catalogueOnShelf = true;
+          char.carry = null;
+        } else if (step.kind === 'takeErrorSlide') {
+          char.facing = -1;
+          char.armRaise = 1;
+          state.errorSlideOnDesk = false;
+          char.carry = 'errorSlide';
+          char.speech = { text: 'SLIDE HS', color: '#ff8585', timer: 0.85 };
         } else if (step.kind === 'placeProjector') {
           char.facing = -1;
           char.armRaise = 1;
           char.carry = null;
-          state.projectorHasCopy = true;
+          state.projectorContent = 'catalogue';
+          state.errorSlideOnDesk = true;
           state.projectorBeamFlash = 0.9;
           state.catalogueEdition += 1;
           state.phoneCatFlash = 0.85;
           SFX.projector();
           addPopup(STATIONS.projector.x, 122, 'PROJETÉ !', '#ffe58f', 0.9);
+        } else if (step.kind === 'placeErrorProjector') {
+          char.facing = -1;
+          char.armRaise = 1;
+          char.carry = null;
+          state.projectorContent = 'error';
+          state.projectorBeamFlash = 0.95;
+          state.phoneCatFlash = 0.85;
+          SFX.errorProjector();
+          addPopup(STATIONS.projector.x, 122, 'EN PANNE !', '#ff7878', 0.95);
         }
       }
 
@@ -884,6 +961,10 @@
               SFX.writeTick();
             }
           } else if (step.kind === 'photocopy') {
+            if (state.copierBroken) {
+              switchToBrokenCopierFlow(char);
+              return;
+            }
             char.progress = Math.min(1, char.stepTimer / step.duration);
             state.copierScanPos = (Math.sin(char.stepTimer * 7) + 1) * 0.5;
             state.copierPaperOut = Math.max(0, Math.min(1, (char.progress - 0.55) / 0.45));
@@ -909,6 +990,7 @@
         if (state.lightFlash > 0) state.lightFlash = Math.max(0, state.lightFlash - dt);
         if (state.switchAnimTimer > 0) state.switchAnimTimer = Math.max(0, state.switchAnimTimer - dt);
         if (state.projectorBeamFlash > 0) state.projectorBeamFlash = Math.max(0, state.projectorBeamFlash - dt);
+        if (state.copierFailFlash > 0) state.copierFailFlash = Math.max(0, state.copierFailFlash - dt);
         if (state.phoneSubToast > 0) state.phoneSubToast = Math.max(0, state.phoneSubToast - dt);
         if (state.phoneCatFlash > 0) state.phoneCatFlash = Math.max(0, state.phoneCatFlash - dt);
         if (state.phoneFreezeShake > 0) state.phoneFreezeShake = Math.max(0, state.phoneFreezeShake - dt);
@@ -1112,8 +1194,9 @@
         drawText('DÉCOUVREZ NOS OFFRES', sx + sw / 2, sy + 44, theme.muted, FONT_4X6, 'center');
 
         // --- BIG BUTTON 1: S'ABONNER ---
+        const flTarget = getFlashlightTarget();
         const subR = UI_RECTS.subscribe;
-        const subHover = !frozen && state.hoveredHit === 'subscribe';
+        const subHover = flTarget === 'subscribe';
         const subPress = !frozen && state.pressedHit === 'subscribe';
         const subCount = countTasksOfType('subscribe');
 
@@ -1122,11 +1205,15 @@
           subR.y + (subPress ? 1 : 0),
           subR.w,
           subR.h - (subPress ? 1 : 0),
-          subHover ? '#eb5e52' : '#d94e4e',
-          '#691d22',
-          '#ff928a',
+          subHover ? '#f26a5c' : '#d94e4e',
+          subHover ? '#ffe68a' : '#691d22',
+          subHover ? '#fff0b3' : '#ff928a',
           '#9e2c32'
         );
+        if (subHover) {
+          ctx.fillStyle = 'rgba(255, 240, 165, 0.22)';
+          ctx.fillRect(subR.x + shakeX + 2, subR.y + 2 + (subPress ? 1 : 0), subR.w - 4, subR.h - 4 - (subPress ? 1 : 0));
+        }
         drawText("S'ABONNER", subR.x + shakeX + subR.w / 2, subR.y + 9 + (subPress ? 1 : 0), '#fffaf5', FONT_5X7, 'center');
 
         // Async loading indicator ONLY when JS is free (UI NOT frozen)!
@@ -1143,7 +1230,7 @@
 
         // --- BIG BUTTON 2: CATALOGUE ---
         const catR = UI_RECTS.catalogue;
-        const catHover = !frozen && state.hoveredHit === 'catalogue';
+        const catHover = flTarget === 'catalogue';
         const catPress = !frozen && state.pressedHit === 'catalogue';
         const catCount = countTasksOfType('catalogue');
 
@@ -1152,11 +1239,15 @@
           catR.y + (catPress ? 1 : 0),
           catR.w,
           catR.h - (catPress ? 1 : 0),
-          catHover ? '#4d92eb' : '#3c7ed6',
-          '#1b3c6e',
-          '#87beff',
+          catHover ? '#569ef5' : '#3c7ed6',
+          catHover ? '#ffe68a' : '#1b3c6e',
+          catHover ? '#fff0b3' : '#87beff',
           '#25569c'
         );
+        if (catHover) {
+          ctx.fillStyle = 'rgba(255, 240, 165, 0.22)';
+          ctx.fillRect(catR.x + shakeX + 2, catR.y + 2 + (catPress ? 1 : 0), catR.w - 4, catR.h - 4 - (catPress ? 1 : 0));
+        }
         drawText('CATALOGUE', catR.x + shakeX + catR.w / 2, catR.y + 9 + (catPress ? 1 : 0), '#f7fbff', FONT_5X7, 'center');
 
         if (catCount > 0 && !frozen) {
@@ -1185,15 +1276,38 @@
         const cardY = 155;
         const cardW = sw - 8;
         const cardH = 59;
-        drawPixelBox(
-          cardX, cardY, cardW, cardH,
-          state.phoneCatFlash > 0 ? (dark ? '#2d3f5e' : '#fff9db') : theme.cardBg,
-          state.projectorHasCopy ? '#4a8fe3' : theme.cardBorder
-        );
+        const cardBorder = state.projectorContent === 'error'
+          ? '#e04f5f'
+          : state.projectorContent === 'catalogue'
+            ? '#4a8fe3'
+            : theme.cardBorder;
+        const cardFill = state.phoneCatFlash > 0
+          ? (state.projectorContent === 'error'
+              ? (dark ? '#4d222b' : '#ffe3e6')
+              : (dark ? '#2d3f5e' : '#fff9db'))
+          : (state.projectorContent === 'error'
+              ? (dark ? '#301c24' : '#fff2f2')
+              : theme.cardBg);
+        drawPixelBox(cardX, cardY, cardW, cardH, cardFill, cardBorder);
 
-        if (!state.projectorHasCopy) {
+        if (state.projectorContent === 'none') {
           drawText('CATALOGUE', cardX + cardW / 2, cardY + 21, theme.muted, FONT_4X6, 'center');
           drawText('NON CHARGÉ', cardX + cardW / 2, cardY + 31, theme.muted, FONT_4X6, 'center');
+        } else if (state.projectorContent === 'error') {
+          px(cardX + 1, cardY + 1, cardW - 2, 11, dark ? '#7d2230' : '#f7cfd4');
+          drawText('ERREUR !', cardX + cardW / 2, cardY + 4, dark ? '#ffd6db' : '#9c1c2b', FONT_4X6, 'center');
+          // Pixel warning triangle icon
+          const wx = cardX + cardW / 2;
+          const wy = cardY + 17;
+          px(wx - 1, wy, 2, 2, '#e84d5b');
+          px(wx - 3, wy + 2, 6, 3, '#e84d5b');
+          px(wx - 5, wy + 5, 10, 4, '#e84d5b');
+          px(wx - 6, wy + 9, 12, 3, '#e84d5b');
+          px(wx - 1, wy + 3, 2, 4, '#fff5f5');
+          px(wx - 1, wy + 9, 2, 2, '#fff5f5');
+
+          drawText('EN PANNE', cardX + cardW / 2, cardY + 35, dark ? '#ff9aa4' : '#b82334', FONT_4X6, 'center');
+          drawText('INDISPONIBLE', cardX + cardW / 2, cardY + 45, theme.muted, FONT_4X6, 'center');
         } else {
           const edIdx = (state.catalogueEdition - 1) % CATALOGUE_EDITIONS.length;
           const items = CATALOGUE_EDITIONS[edIdx];
@@ -1497,10 +1611,11 @@
       }
 
       function drawLightSwitch(dark) {
-        const sx = 244;
-        const sy = 98;
+        // Directement sur le mur derrière Jean-Sébastien !
+        const sx = 207;
+        const sy = 114;
         if (dark) {
-          ctx.fillStyle = 'rgba(255, 214, 102, 0.18)';
+          ctx.fillStyle = 'rgba(255, 214, 102, 0.22)';
           ctx.fillRect(sx - 2, sy - 2, 12, 16);
         }
         drawPixelBox(sx, sy, 8, 12, dark ? '#5b617d' : '#f2ece0', '#292638');
@@ -1565,7 +1680,8 @@
       }
 
       function drawPhotocopier(dark) {
-        const px0 = 326;
+        const shakeX = state.copierFailFlash > 0 ? Math.round(Math.sin(state.time * 55)) : 0;
+        const px0 = 326 + shakeX;
         const py0 = 132;
         const body = dark ? '#7e8499' : '#ded8c8';
         const bodyDark = dark ? '#565b6e' : '#b8b09c';
@@ -1580,16 +1696,52 @@
 
         drawPixelBox(px0, py0 + 6, 32, 15, body, '#272536', hi, bodyDark);
 
-        px(px0 + 20, py0 + 9, 9, 5, '#2b3042');
-        const led = state.copierActive
-          ? (Math.floor(state.time * 10) % 2 === 0 ? '#52ff9a' : '#268751')
-          : '#49d68e';
-        px(px0 + 22, py0 + 11, 2, 2, led);
-        px(px0 + 26, py0 + 11, 2, 2, '#5294e8');
+        // Clickable breakdown toggle button on photocopier control panel
+        const cHover = state.hoveredHit === 'copierBtn';
+        const cPress = state.pressedHit === 'copierBtn';
+        const btnX = px0 + 14;
+        const btnY = py0 + 8 + (cPress ? 1 : 0);
+        const btnW = 16;
+        const btnH = 10 - (cPress ? 1 : 0);
+        const btnFill = state.copierBroken
+          ? (cHover ? '#e04f5f' : '#bd3242')
+          : (cHover ? '#3eb884' : '#2a8c66');
+        const btnBorder = cHover ? '#ffe68a' : '#1d2130';
+        const btnHi = state.copierBroken ? '#ff8a95' : '#6ef0b8';
+        drawPixelBox(btnX, btnY, btnW, btnH, btnFill, btnBorder, btnHi);
 
+        // Status LED + crisp OK / HS pixel text on button
+        if (state.copierBroken) {
+          const blink = Math.floor(state.time * 5) % 2 === 0;
+          px(btnX + 2, btnY + 4, 2, 2, blink ? '#fff08a' : '#7a1924');
+          drawText('HS', btnX + 5, btnY + 2, '#fff5f5', FONT_4X6, 'left');
+        } else {
+          const led = state.copierActive
+            ? (Math.floor(state.time * 10) % 2 === 0 ? '#a8ffce' : '#1b6b45')
+            : '#a8ffce';
+          px(btnX + 2, btnY + 4, 2, 2, led);
+          drawText('OK', btnX + 5, btnY + 2, '#f2fff8', FONT_4X6, 'left');
+        }
+
+        // Top scanner lid
         drawPixelBox(px0 + 1, py0 + 1, 30, 5, hi, '#272536', '#ffffff', bodyDark);
 
-        if (state.copierActive) {
+        // Animated pixel smoke puffs & red glow when broken!
+        if (state.copierBroken) {
+          for (let s = 0; s < 3; s++) {
+            const phase = (state.time * 1.1 + s * 0.33) % 1;
+            const sy = py0 - 2 - Math.round(phase * 14);
+            const sx = px0 + 8 + s * 6 + Math.round(Math.sin(state.time * 3 + s * 2) * 2);
+            const sz = phase > 0.6 ? 2 : 3;
+            ctx.fillStyle = `rgba(195, 190, 210, ${(1 - phase) * 0.65})`;
+            ctx.fillRect(sx, sy, sz, sz);
+          }
+          if (state.copierFailFlash > 0) {
+            px(px0 + 2, py0 + 5, 28, 2, '#ff4d5a');
+            ctx.fillStyle = 'rgba(255, 77, 90, 0.3)';
+            ctx.fillRect(px0 + 2, py0 + 3, 28, 6);
+          }
+        } else if (state.copierActive) {
           const sx = px0 + 3 + Math.round(state.copierScanPos * 22);
           px(px0 + 2, py0 + 5, 28, 2, '#1d543a');
           px(sx, py0 + 5, 5, 2, '#5effa4');
@@ -1691,34 +1843,44 @@
         drawPixelBox(dx + 12, dy + 9, 18, 9, '#f2cc66', '#3b2b18', '#fff0a6', '#b88b2e');
         drawText('J.S', dx + 21, dy + 11, '#261d12', FONT_4X6, 'center');
 
-        px(dx + 34, dy - 2, 6, 2, '#c99c3c');
-        px(dx + 36, dy - 8, 2, 6, '#c99c3c');
-        px(dx + 33, dy - 11, 8, 4, '#2f8f67');
-        px(dx + 34, dy - 10, 6, 2, '#47b887');
-        if (dark) {
-          px(dx + 35, dy - 7, 4, 1, '#fff3a8');
-          ctx.fillStyle = 'rgba(255, 224, 130, 0.16)';
-          ctx.beginPath();
-          ctx.moveTo(dx + 33, dy - 7);
-          ctx.lineTo(dx + 41, dy - 7);
-          ctx.lineTo(dx + 48, dy + 6);
-          ctx.lineTo(dx + 24, dy + 6);
-          ctx.closePath();
-          ctx.fill();
+        // Lampe torche posée à gauche sur le bureau (quand JS ne la tient pas en main)
+        if (!getFlashlightTarget()) {
+          px(dx + 1, dy - 3, 9, 3, '#222030');
+          px(dx + 2, dy - 2, 6, 1, '#7c85a3'); // manche métallique
+          px(dx + 1, dy - 3, 2, 3, '#f2c94c'); // tête dorée vers la gauche
+          px(dx + 0, dy - 2, 1, 1, '#fff5bd'); // lentille
         }
 
-        px(dx + 4, dy - 4, 4, 4, '#eef2f7');
-        px(dx + 8, dy - 3, 1, 2, '#eef2f7');
-        if (Math.floor(state.time * 2.5) % 2 === 0) {
-          px(dx + 5, dy - 6, 1, 1, dark ? '#7e89ab' : '#bfb8ab');
-        } else {
-          px(dx + 6, dy - 7, 1, 1, dark ? '#7e89ab' : '#bfb8ab');
+        // Slide "EN PANNE" posée sur le bureau de JS (prête à être mise sur le rétro)
+        if (state.errorSlideOnDesk) {
+          px(dx + 25, dy - 3, 8, 3, '#8f1f2c');
+          px(dx + 26, dy - 2, 6, 1, '#ffccd2');
+          px(dx + 28, dy - 2, 2, 1, '#e84152');
+        }
+
+        // Lampe de bureau à droite
+        px(dx + 36, dy - 2, 6, 2, '#c99c3c');
+        px(dx + 38, dy - 8, 2, 6, '#c99c3c');
+        px(dx + 35, dy - 11, 8, 4, '#2f8f67');
+        px(dx + 36, dy - 10, 6, 2, '#47b887');
+        if (dark) {
+          px(dx + 37, dy - 7, 4, 1, '#fff3a8');
+          ctx.fillStyle = 'rgba(255, 224, 130, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(dx + 35, dy - 7);
+          ctx.lineTo(dx + 43, dy - 7);
+          ctx.lineTo(dx + 48, dy + 6);
+          ctx.lineTo(dx + 26, dy + 6);
+          ctx.closePath();
+          ctx.fill();
         }
       }
 
       function drawProjector(dark) {
         const rx = 152;
         const ry = 140;
+        const hasSlide = state.projectorContent !== 'none';
+        const isError = state.projectorContent === 'error';
 
         px(rx - 1, ry + 29, 24, 4, 'rgba(0,0,0,0.28)');
         drawPixelBox(rx + 2, ry + 14, 18, 16, dark ? '#454a61' : '#80879e', '#222030');
@@ -1726,20 +1888,30 @@
         px(rx + 15, ry + 29, 3, 2, '#1d1b29');
 
         drawPixelBox(rx + 1, ry + 5, 20, 10, dark ? '#6e758f' : '#c9cedb', '#222030', '#edf0f7', '#585d73');
-        px(rx + 5, ry + 4, 12, 2, state.projectorHasCopy ? '#fff2a6' : '#85b7d9');
+        px(rx + 5, ry + 4, 12, 2, !hasSlide ? '#85b7d9' : (isError ? '#ff9ea6' : '#fff2a6'));
 
         px(rx + 17, ry - 9, 2, 14, '#5a6078');
         drawPixelBox(rx + 11, ry - 11, 8, 6, '#3e4459', '#1e1d2b');
-        px(rx + 10, ry - 9, 2, 3, state.projectorHasCopy ? '#ffe878' : '#7385a8');
+        px(rx + 10, ry - 9, 2, 3, !hasSlide ? '#7385a8' : (isError ? '#ff6b78' : '#ffe878'));
 
-        if (state.projectorHasCopy) {
-          px(rx + 6, ry + 3, 10, 2, '#ffffff');
-          px(rx + 8, ry + 3, 6, 1, '#5ca4ff');
+        if (hasSlide) {
+          if (isError) {
+            // Slide "EN PANNE" rouge sur la vitre du rétroprojecteur
+            px(rx + 6, ry + 3, 10, 2, '#ffd6da');
+            px(rx + 6, ry + 3, 2, 2, '#e03e4f');
+            px(rx + 14, ry + 3, 2, 2, '#e03e4f');
+            px(rx + 10, ry + 3, 2, 1, '#e03e4f');
+          } else {
+            px(rx + 6, ry + 3, 10, 2, '#ffffff');
+            px(rx + 8, ry + 3, 6, 1, '#5ca4ff');
+          }
 
           const beamAlpha = state.projectorBeamFlash > 0
-            ? 0.42
-            : (dark ? 0.28 : 0.18);
-          ctx.fillStyle = `rgba(255, 232, 128, ${beamAlpha})`;
+            ? 0.44
+            : (dark ? 0.30 : 0.20);
+          ctx.fillStyle = isError
+            ? `rgba(255, 88, 98, ${beamAlpha})`
+            : `rgba(255, 232, 128, ${beamAlpha})`;
           ctx.beginPath();
           ctx.moveTo(rx + 10, ry - 9);
           ctx.lineTo(144, ry - 20);
@@ -1748,7 +1920,10 @@
           ctx.closePath();
           ctx.fill();
 
-          px(144, ry - 18, 2, 22, state.projectorBeamFlash > 0 ? '#fff5b8' : 'rgba(255, 238, 153, 0.65)');
+          const spotCol = isError
+            ? (state.projectorBeamFlash > 0 ? '#ff9ea6' : 'rgba(255, 110, 120, 0.72)')
+            : (state.projectorBeamFlash > 0 ? '#fff5b8' : 'rgba(255, 238, 153, 0.65)');
+          px(144, ry - 18, 2, 22, spotCol);
         }
       }
 
@@ -1792,9 +1967,17 @@
           px(cx - 1, torsoY + 1, 2, 5, p.tie);
         }
 
-        const dir = char.facing;
+        const flTarget = char.id === 'js' ? getFlashlightTarget() : null;
+        const dir = flTarget ? -1 : char.facing;
         const isWriting = char.state === 'working' && char.steps[char.stepIndex]?.kind === 'writeRegister';
-        if (char.carry || isWriting) {
+        if (flTarget) {
+          // JS tient la lampe torche pointée vers la gauche (S'ABONNER en haut / CATALOGUE plus bas)
+          const armY = flTarget === 'subscribe' ? torsoY : torsoY + 2;
+          px(cx - 6, armY, 3, 3, p.shirt);
+          px(cx - 8, armY, 2, 2, p.skin);
+          px(cx + 4, torsoY + 2, 2, 4, p.shirt);
+          px(cx + 4, torsoY + 6, 2, 1, p.skin);
+        } else if (char.carry || isWriting) {
           px(cx + dir * 3, torsoY + 2, 3, 3, p.shirt);
           px(cx + dir * 5, torsoY + 2, 2, 2, p.skin);
         } else if (char.armRaise > 0) {
@@ -1842,6 +2025,15 @@
           px(cx - 1 + eyeShift, headY + 4, 1, 1, '#4c658a');
         }
 
+        // Lampe torche tenue en main par JS quand il vise un bouton
+        if (flTarget) {
+          const fy = flTarget === 'subscribe' ? torsoY - 1 : torsoY + 1;
+          px(cx - 14, fy, 7, 3, '#222030');
+          px(cx - 12, fy + 1, 5, 1, '#7c85a3');
+          px(cx - 14, fy, 2, 3, '#f2c94c');
+          px(cx - 15, fy + 1, 1, 1, '#ffffff');
+        }
+
         if (char.carry === 'register') {
           const rx = cx + (dir > 0 ? 4 : -11);
           const ry = torsoY;
@@ -1865,6 +2057,12 @@
           drawPixelBox(rx, ry, 6, 7, '#ffffff', '#4a556e');
           px(rx + 1, ry + 2, 4, 1, '#5ca4ff');
           px(rx + 1, ry + 4, 3, 1, '#8c96ad');
+        } else if (char.carry === 'errorSlide') {
+          const rx = cx + (dir > 0 ? 4 : -10);
+          const ry = torsoY + 1;
+          drawPixelBox(rx, ry, 7, 7, '#ffe0e4', '#b82534');
+          px(rx + 3, ry + 1, 1, 3, '#e03142');
+          px(rx + 3, ry + 5, 1, 1, '#e03142');
         }
 
         if (char.progress !== null) {
@@ -1885,6 +2083,41 @@
         }
       }
 
+      function drawFlashlightBeam() {
+        const flTarget = getFlashlightTarget();
+        if (!flTarget || !state.js) return;
+
+        const cx = Math.round(state.js.x);
+        const cy = Math.round(state.js.y);
+        const tipX = cx - 15;
+        const tipY = flTarget === 'subscribe' ? cy - 13 : cy - 11;
+        const targetTopY = flTarget === 'subscribe' ? 79 : 109;
+        const targetBotY = flTarget === 'subscribe' ? 101 : 131;
+
+        const alpha = state.darkMode ? 0.34 : 0.24;
+        ctx.fillStyle = `rgba(255, 236, 138, ${alpha})`;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY - 1);
+        ctx.lineTo(144, targetTopY);
+        ctx.lineTo(144, targetBotY);
+        ctx.lineTo(tipX, tipY + 2);
+        ctx.closePath();
+        ctx.fill();
+
+        // Inner brighter core beam
+        ctx.fillStyle = `rgba(255, 248, 196, ${alpha * 0.65})`;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(144, targetTopY + 5);
+        ctx.lineTo(144, targetBotY - 5);
+        ctx.lineTo(tipX, tipY + 1);
+        ctx.closePath();
+        ctx.fill();
+
+        // Bright spot where flashlight hits the cutaway wall facing the hovered button
+        px(144, targetTopY + 1, 2, targetBotY - targetTopY - 2, '#fff2a6');
+      }
+
       // ============================================================
       // 14. MAIN RENDER PASS
       // ============================================================
@@ -1896,6 +2129,8 @@
         for (const c of allChars) {
           drawCharacter(c);
         }
+
+        drawFlashlightBeam();
 
         if (state.lightFlash > 0) {
           ctx.fillStyle = state.darkMode
@@ -1968,6 +2203,7 @@
         for (const btn of FLOOR_BTNS) {
           if (hitRect(vx, vy, btn)) return btn.id;
         }
+        if (hitRect(vx, vy, COPIER_BTN_RECT)) return 'copierBtn';
         if (hitRect(vx, vy, UI_RECTS.theme)) return 'theme';
         if (hitRect(vx, vy, UI_RECTS.subscribe)) return 'subscribe';
         if (hitRect(vx, vy, UI_RECTS.catalogue)) return 'catalogue';
@@ -1984,7 +2220,7 @@
         const hit = getInteractiveHit(vx, vy);
         state.hoveredHit = hit;
 
-        if (isFloorBtnId(hit)) {
+        if (isFloorBtnId(hit) || hit === 'copierBtn') {
           canvas.style.cursor = 'pointer';
         } else if (hit && hit !== 'burger') {
           canvas.style.cursor = 'pointer';
@@ -2015,6 +2251,19 @@
           } else if (floorBtn.action === 'reset') {
             resetSimulation(true);
             SFX.click();
+          }
+          return;
+        }
+
+        // Photocopier breakdown toggle button
+        if (hit === 'copierBtn') {
+          state.copierBroken = !state.copierBroken;
+          if (state.copierBroken) {
+            SFX.blocked();
+            addPopup(342, 122, 'EN PANNE !', '#ff7878', 0.9);
+          } else {
+            SFX.click();
+            addPopup(342, 122, 'OK ✓', '#5ce0a3', 0.85);
           }
           return;
         }
