@@ -555,10 +555,10 @@
         );
       }
 
-      // JS can shine his desk flashlight on S'ABONNER or CATALOGUE only when he is at his desk (not away working)
+      // JS can shine his desk flashlight on theme toggle, S'ABONNER or CATALOGUE only when he is at his desk
       function getFlashlightTarget() {
         if (!state.js || !state.js.sitting || isUiFrozen()) return null;
-        if (state.hoveredHit === 'subscribe' || state.hoveredHit === 'catalogue') {
+        if (state.hoveredHit === 'theme' || state.hoveredHit === 'subscribe' || state.hoveredHit === 'catalogue') {
           return state.hoveredHit;
         }
         return null;
@@ -1151,8 +1151,9 @@
         px(sx + 5 + bOff, sy + 11, 9, 1, theme.icon);
 
         // Light/Dark toggle icon next to burger menu
+        const flTarget = getFlashlightTarget();
         const tRect = UI_RECTS.theme;
-        const tHover = !frozen && state.hoveredHit === 'theme';
+        const tHover = flTarget === 'theme';
         const tPressed = !frozen && state.pressedHit === 'theme';
         drawPixelBox(
           tRect.x + shakeX,
@@ -1194,7 +1195,6 @@
         drawText('DÉCOUVREZ NOS OFFRES', sx + sw / 2, sy + 44, theme.muted, FONT_4X6, 'center');
 
         // --- BIG BUTTON 1: S'ABONNER ---
-        const flTarget = getFlashlightTarget();
         const subR = UI_RECTS.subscribe;
         const subHover = flTarget === 'subscribe';
         const subPress = !frozen && state.pressedHit === 'subscribe';
@@ -1971,8 +1971,8 @@
         const dir = flTarget ? -1 : char.facing;
         const isWriting = char.state === 'working' && char.steps[char.stepIndex]?.kind === 'writeRegister';
         if (flTarget) {
-          // JS tient la lampe torche pointée vers la gauche (S'ABONNER en haut / CATALOGUE plus bas)
-          const armY = flTarget === 'subscribe' ? torsoY : torsoY + 2;
+          // JS tient la lampe torche pointée vers la gauche (toggle en haut / S'ABONNER / CATALOGUE)
+          const armY = flTarget === 'theme' ? torsoY - 1 : flTarget === 'subscribe' ? torsoY : torsoY + 2;
           px(cx - 6, armY, 3, 3, p.shirt);
           px(cx - 8, armY, 2, 2, p.skin);
           px(cx + 4, torsoY + 2, 2, 4, p.shirt);
@@ -2027,7 +2027,7 @@
 
         // Lampe torche tenue en main par JS quand il vise un bouton
         if (flTarget) {
-          const fy = flTarget === 'subscribe' ? torsoY - 1 : torsoY + 1;
+          const fy = flTarget === 'theme' ? torsoY - 2 : flTarget === 'subscribe' ? torsoY - 1 : torsoY + 1;
           px(cx - 14, fy, 7, 3, '#222030');
           px(cx - 12, fy + 1, 5, 1, '#7c85a3');
           px(cx - 14, fy, 2, 3, '#f2c94c');
@@ -2093,7 +2093,7 @@
         const cx = Math.round(state.js.x);
         const cy = Math.round(state.js.y);
         const tipX = cx - 15;
-        const tipY = flTarget === 'subscribe' ? cy - 13 : cy - 11;
+        const tipY = flTarget === 'theme' ? cy - 14 : flTarget === 'subscribe' ? cy - 13 : cy - 11;
 
         // Top ray aims at button's top-right corner; bottom ray aims at button's bottom-left corner
         const wallX = 144;
