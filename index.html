@@ -1295,19 +1295,7 @@
           }
         }
 
-        // Subtle frost veil when UI is frozen (no text banner)
-        if (frozen) {
-          ctx.fillStyle = dark ? 'rgba(120, 175, 225, 0.22)' : 'rgba(135, 185, 225, 0.28)';
-          ctx.fillRect(sx, sy, sw, sh);
-
-          const fc = '#b8e4ff';
-          px(sx, sy, 5, 1, fc); px(sx, sy, 1, 5, fc);
-          px(sx + sw - 5, sy, 5, 1, fc); px(sx + sw - 1, sy, 1, 5, fc);
-          px(sx, sy + sh - 1, 5, 1, fc); px(sx, sy + sh - 5, 1, 5, fc);
-          px(sx + sw - 5, sy + sh - 1, 5, 1, fc); px(sx + sw - 1, sy + sh - 5, 1, 5, fc);
-        }
-
-        // Bottom speaker grill (click to slide Jean-Sébastien's room up/down)
+        // Bottom speaker grill (click to fade Jean-Sébastien's room in/out)
         const spHover = state.hoveredHit === 'speaker';
         const spPress = state.pressedHit === 'speaker';
         const spY = by + bh - 8 + (spPress ? 1 : 0);
