@@ -331,7 +331,8 @@
         burger: { x: 17, y: 24, w: 14, h: 12 },
         theme: { x: 33, y: 23, w: 17, h: 14 },
         subscribe: { x: 20, y: 78, w: 96, h: 24 },
-        catalogue: { x: 20, y: 108, w: 96, h: 24 }
+        catalogue: { x: 20, y: 108, w: 96, h: 24 },
+        speaker: { x: 42, y: 220, w: 52, h: 12 }
       };
 
       // Office floor control buttons: 1 - 2 - 3 - RESET
@@ -359,7 +360,7 @@
           { x: 296, y: 152 },
           { x: 312, y: 152 }
         ],
-        projector: { x: 167, y: 168 },
+        projector: { x: 180, y: 204 },
         copier: { x: 342, y: 164 },
         cabinetReg: { x: 379, y: 168 },
         cabinetCat: { x: 398, y: 162 }
@@ -473,6 +474,8 @@
         burgerWiggle: 0,
         pressedHit: null,
         hoveredHit: null,
+        officeVisible: false,
+        officeSlide: 0, // 0 = hidden below viewport, 1 = visible next to phone
 
         jsQueue: [],
         workerQueue: [],
@@ -701,7 +704,7 @@
           char.armRaise = 1;
           state.darkMode = !state.darkMode;
           state.lightFlash = 0.22;
-          state.switchAnimTimer = 0.35;
+          state.switchAnimTimer = 0.42;
           SFX.lightSwitch(state.darkMode);
         } else if (step.kind === 'takeRegister') {
           char.facing = 1;
@@ -977,6 +980,16 @@
           if (p.progress >= 1) state.packets.splice(i, 1);
         }
 
+        const targetSlide = state.officeVisible ? 1 : 0;
+        if (state.officeSlide !== targetSlide) {
+          const step = dt * 2.4;
+          if (state.officeSlide < targetSlide) {
+            state.officeSlide = Math.min(1, state.officeSlide + step);
+          } else {
+            state.officeSlide = Math.max(0, state.officeSlide - step);
+          }
+        }
+
         updateCharacter(state.js, dt);
         for (const emp of state.employees) {
           updateCharacter(emp, dt);
@@ -1041,15 +1054,7 @@
         const frozen = isUiFrozen();
         const shakeX = state.phoneFreezeShake > 0 ? Math.round(Math.sin(state.time * 55) * 1.5) : 0;
 
-        px(0, 0, PHONE_ZONE_W, VH, '#232033');
-        ctx.fillStyle = '#29253b';
-        for (let py = 0; py < VH; py += 8) {
-          for (let px0 = 0; px0 < PHONE_ZONE_W; px0 += 8) {
-            if (((px0 + py) >> 3) % 2 === 0) {
-              ctx.fillRect(px0, py, 4, 4);
-            }
-          }
-        }
+        px(0, 0, PHONE_ZONE_W, VH, '#171522');
 
         px(11 + shakeX, 11, 120, 224, 'rgba(0,0,0,0.38)');
 
@@ -1290,19 +1295,17 @@
           }
         }
 
-        // Subtle frost veil when UI is frozen (no text banner)
-        if (frozen) {
-          ctx.fillStyle = dark ? 'rgba(120, 175, 225, 0.22)' : 'rgba(135, 185, 225, 0.28)';
-          ctx.fillRect(sx, sy, sw, sh);
-
-          const fc = '#b8e4ff';
-          px(sx, sy, 5, 1, fc); px(sx, sy, 1, 5, fc);
-          px(sx + sw - 5, sy, 5, 1, fc); px(sx + sw - 1, sy, 1, 5, fc);
-          px(sx, sy + sh - 1, 5, 1, fc); px(sx, sy + sh - 5, 1, 5, fc);
-          px(sx + sw - 5, sy + sh - 1, 5, 1, fc); px(sx + sw - 1, sy + sh - 5, 1, 5, fc);
+        // Bottom speaker grill (click to fade Jean-Sébastien's room in/out)
+        const spHover = state.hoveredHit === 'speaker';
+        const spPress = state.pressedHit === 'speaker';
+        const spY = by + bh - 8 + (spPress ? 1 : 0);
+        px(bx + 41, spY - 1, 38, 5, '#1a1826');
+        px(bx + 42, spY, 36, 3, spHover ? '#7871a1' : '#575275');
+        // Speaker grill dots
+        const dotCol = spHover ? '#2b2740' : '#232033';
+        for (let dx = 45; dx <= 74; dx += 4) {
+          px(bx + dx, spY + 1, 2, 1, dotCol);
         }
-
-        px(bx + 42, by + bh - 8, 36, 3, '#575275');
       }
 
       // ============================================================
@@ -1816,7 +1819,7 @@
 
       function drawProjector(dark) {
         const rx = 152;
-        const ry = 140;
+        const ry = 184;
         const hasSlide = state.projectorContent !== 'none';
         const isError = state.projectorContent === 'error';
 
@@ -1844,6 +1847,20 @@
             px(rx + 8, ry + 3, 6, 1, '#5ca4ff');
           }
 
+          // Align projector cone to the phone's catalogue card (x: 18..118, y: 155..214)
+          const lensX = rx + 10;
+          const lensTopY = ry - 9;
+          const lensBotY = ry - 6;
+          const wallX = 144;
+          const cardRightX = 118;
+          const cardTopY = 155;
+          const cardBotY = 214;
+
+          const t = (lensX - wallX) / (lensX - cardRightX);
+          const wallTopY = lensTopY + (cardTopY - lensTopY) * t;
+          const wallBotY = lensBotY + (cardBotY - lensBotY) * t;
+          const beamH = wallBotY - wallTopY;
+
           const beamAlpha = state.projectorBeamFlash > 0
             ? 0.44
             : (dark ? 0.30 : 0.20);
@@ -1851,17 +1868,17 @@
             ? `rgba(255, 88, 98, ${beamAlpha})`
             : `rgba(255, 232, 128, ${beamAlpha})`;
           ctx.beginPath();
-          ctx.moveTo(rx + 10, ry - 9);
-          ctx.lineTo(144, ry - 20);
-          ctx.lineTo(144, ry + 6);
-          ctx.lineTo(rx + 10, ry - 6);
+          ctx.moveTo(lensX, lensTopY);
+          ctx.lineTo(wallX, wallTopY);
+          ctx.lineTo(wallX, wallBotY);
+          ctx.lineTo(lensX, lensBotY);
           ctx.closePath();
           ctx.fill();
 
           const spotCol = isError
             ? (state.projectorBeamFlash > 0 ? '#ff9ea6' : 'rgba(255, 110, 120, 0.72)')
             : (state.projectorBeamFlash > 0 ? '#fff5b8' : 'rgba(255, 238, 153, 0.65)');
-          px(144, ry - 18, 2, 22, spotCol);
+          px(wallX, Math.round(wallTopY), 2, Math.max(2, Math.round(beamH)), spotCol);
         }
       }
 
@@ -1906,15 +1923,29 @@
         }
 
         const flTarget = char.id === 'js' ? getFlashlightTarget() : null;
+        const isFlippingSwitch = char.id === 'js' && char.sitting && state.switchAnimTimer > 0;
         const dir = flTarget ? -1 : char.facing;
         const isWriting = char.state === 'working' && char.steps[char.stepIndex]?.kind === 'writeRegister';
         if (flTarget) {
-          // JS tient la lampe torche pointée vers la gauche (toggle en haut / S'ABONNER / CATALOGUE)
+          // Bras gauche : JS tient la lampe torche pointée vers la gauche
           const armY = flTarget === 'theme' ? torsoY - 1 : flTarget === 'subscribe' ? torsoY : torsoY + 2;
           px(cx - 6, armY, 3, 3, p.shirt);
           px(cx - 8, armY, 2, 2, p.skin);
-          px(cx + 4, torsoY + 2, 2, 4, p.shirt);
-          px(cx + 4, torsoY + 6, 2, 1, p.skin);
+          // Bras droit : monte vers l'interrupteur derrière lui s'il appuie dessus, sinon au repos
+          if (isFlippingSwitch) {
+            px(cx + 4, torsoY - 8, 2, 11, p.shirt);
+            px(cx + 5, torsoY - 14, 3, 6, p.shirt);
+            px(cx + 6, torsoY - 16, 2, 3, p.skin);
+          } else {
+            px(cx + 4, torsoY + 2, 2, 4, p.shirt);
+            px(cx + 4, torsoY + 6, 2, 1, p.skin);
+          }
+        } else if (isFlippingSwitch) {
+          px(cx - 6, torsoY + 2, 2, 4, p.shirt);
+          px(cx - 6, torsoY + 6, 2, 1, p.skin);
+          px(cx + 4, torsoY - 8, 2, 11, p.shirt);
+          px(cx + 5, torsoY - 14, 3, 6, p.shirt);
+          px(cx + 6, torsoY - 16, 2, 3, p.skin);
         } else if (char.carry || isWriting) {
           px(cx + dir * 3, torsoY + 2, 3, 3, p.shirt);
           px(cx + dir * 5, torsoY + 2, 2, 2, p.skin);
@@ -2064,28 +2095,46 @@
         px(wallX, spotY, 2, spotH, '#fff2a6');
       }
 
+      function getOfficeCoverAlpha() {
+        const t = state.officeSlide;
+        const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        return 1 - eased;
+      }
+
       // ============================================================
       // 14. MAIN RENDER PASS
       // ============================================================
       function render() {
-        drawOfficeRoom();
+        px(0, 0, VW, VH, '#171522');
 
-        const allChars = [state.js, ...state.employees].filter(Boolean);
-        allChars.sort((a, b) => a.y - b.y);
-        for (const c of allChars) {
-          drawCharacter(c);
+        const coverAlpha = getOfficeCoverAlpha();
+        if (coverAlpha < 1) {
+          drawOfficeRoom();
+
+          const allChars = [state.js, ...state.employees].filter(Boolean);
+          allChars.sort((a, b) => a.y - b.y);
+          for (const c of allChars) {
+            drawCharacter(c);
+          }
+
+          drawFlashlightBeam();
+
+          if (state.lightFlash > 0) {
+            ctx.fillStyle = state.darkMode
+              ? `rgba(15, 18, 35, ${state.lightFlash * 1.4})`
+              : `rgba(255, 250, 220, ${state.lightFlash * 1.6})`;
+            ctx.fillRect(144, 0, VW - 144, VH);
+          }
+
+          drawCutawayWall();
         }
 
-        drawFlashlightBeam();
-
-        if (state.lightFlash > 0) {
-          ctx.fillStyle = state.darkMode
-            ? `rgba(15, 18, 35, ${state.lightFlash * 1.4})`
-            : `rgba(255, 250, 220, ${state.lightFlash * 1.6})`;
-          ctx.fillRect(144, 0, VW - 144, VH);
+        // Cache uni couleur fond par-dessus la salle (fade out/in au clic sur le haut-parleur)
+        if (coverAlpha > 0) {
+          ctx.fillStyle = `rgba(23, 21, 34, ${coverAlpha})`;
+          ctx.fillRect(128, 0, VW - 128, VH);
         }
 
-        drawCutawayWall();
         drawPhone();
       }
 
@@ -2134,10 +2183,13 @@
       }
 
       function getInteractiveHit(vx, vy) {
-        for (const btn of FLOOR_BTNS) {
-          if (hitRect(vx, vy, btn)) return btn.id;
+        if (state.officeVisible && state.officeSlide > 0.9) {
+          for (const btn of FLOOR_BTNS) {
+            if (hitRect(vx, vy, btn)) return btn.id;
+          }
+          if (hitRect(vx, vy, COPIER_BTN_RECT)) return 'copierBtn';
         }
-        if (hitRect(vx, vy, COPIER_BTN_RECT)) return 'copierBtn';
+        if (hitRect(vx, vy, UI_RECTS.speaker)) return 'speaker';
         if (hitRect(vx, vy, UI_RECTS.theme)) return 'theme';
         if (hitRect(vx, vy, UI_RECTS.subscribe)) return 'subscribe';
         if (hitRect(vx, vy, UI_RECTS.catalogue)) return 'catalogue';
@@ -2154,7 +2206,7 @@
         const hit = getInteractiveHit(vx, vy);
         state.hoveredHit = hit;
 
-        if (isFloorBtnId(hit) || hit === 'copierBtn') {
+        if (isFloorBtnId(hit) || hit === 'copierBtn' || hit === 'speaker') {
           canvas.style.cursor = 'pointer';
         } else if (hit && hit !== 'burger') {
           canvas.style.cursor = 'pointer';
@@ -2177,7 +2229,14 @@
         const hit = getInteractiveHit(vx, vy);
         state.pressedHit = hit;
 
-        // Office floor buttons work at all times
+        // Bottom phone speaker toggles Jean-Sébastien's office sliding up/down
+        if (hit === 'speaker') {
+          state.officeVisible = !state.officeVisible;
+          SFX.click();
+          return;
+        }
+
+        // Office floor buttons work whenever office is open
         const floorBtn = FLOOR_BTNS.find(b => b.id === hit);
         if (floorBtn) {
           if (floorBtn.mode) {
