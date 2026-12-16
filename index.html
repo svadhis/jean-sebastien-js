@@ -360,7 +360,7 @@
           { x: 296, y: 152 },
           { x: 312, y: 152 }
         ],
-        projector: { x: 167, y: 168 },
+        projector: { x: 180, y: 204 },
         copier: { x: 342, y: 164 },
         cabinetReg: { x: 379, y: 168 },
         cabinetCat: { x: 398, y: 162 }
@@ -704,7 +704,7 @@
           char.armRaise = 1;
           state.darkMode = !state.darkMode;
           state.lightFlash = 0.22;
-          state.switchAnimTimer = 0.35;
+          state.switchAnimTimer = 0.42;
           SFX.lightSwitch(state.darkMode);
         } else if (step.kind === 'takeRegister') {
           char.facing = 1;
@@ -1831,7 +1831,7 @@
 
       function drawProjector(dark) {
         const rx = 152;
-        const ry = 140;
+        const ry = 184;
         const hasSlide = state.projectorContent !== 'none';
         const isError = state.projectorContent === 'error';
 
@@ -1859,6 +1859,20 @@
             px(rx + 8, ry + 3, 6, 1, '#5ca4ff');
           }
 
+          // Align projector cone to the phone's catalogue card (x: 18..118, y: 155..214)
+          const lensX = rx + 10;
+          const lensTopY = ry - 9;
+          const lensBotY = ry - 6;
+          const wallX = 144;
+          const cardRightX = 118;
+          const cardTopY = 155;
+          const cardBotY = 214;
+
+          const t = (lensX - wallX) / (lensX - cardRightX);
+          const wallTopY = lensTopY + (cardTopY - lensTopY) * t;
+          const wallBotY = lensBotY + (cardBotY - lensBotY) * t;
+          const beamH = wallBotY - wallTopY;
+
           const beamAlpha = state.projectorBeamFlash > 0
             ? 0.44
             : (dark ? 0.30 : 0.20);
@@ -1866,17 +1880,17 @@
             ? `rgba(255, 88, 98, ${beamAlpha})`
             : `rgba(255, 232, 128, ${beamAlpha})`;
           ctx.beginPath();
-          ctx.moveTo(rx + 10, ry - 9);
-          ctx.lineTo(144, ry - 20);
-          ctx.lineTo(144, ry + 6);
-          ctx.lineTo(rx + 10, ry - 6);
+          ctx.moveTo(lensX, lensTopY);
+          ctx.lineTo(wallX, wallTopY);
+          ctx.lineTo(wallX, wallBotY);
+          ctx.lineTo(lensX, lensBotY);
           ctx.closePath();
           ctx.fill();
 
           const spotCol = isError
             ? (state.projectorBeamFlash > 0 ? '#ff9ea6' : 'rgba(255, 110, 120, 0.72)')
             : (state.projectorBeamFlash > 0 ? '#fff5b8' : 'rgba(255, 238, 153, 0.65)');
-          px(144, ry - 18, 2, 22, spotCol);
+          px(wallX, Math.round(wallTopY), 2, Math.max(2, Math.round(beamH)), spotCol);
         }
       }
 
@@ -1921,15 +1935,29 @@
         }
 
         const flTarget = char.id === 'js' ? getFlashlightTarget() : null;
+        const isFlippingSwitch = char.id === 'js' && char.sitting && state.switchAnimTimer > 0;
         const dir = flTarget ? -1 : char.facing;
         const isWriting = char.state === 'working' && char.steps[char.stepIndex]?.kind === 'writeRegister';
         if (flTarget) {
-          // JS tient la lampe torche pointée vers la gauche (toggle en haut / S'ABONNER / CATALOGUE)
+          // Bras gauche : JS tient la lampe torche pointée vers la gauche
           const armY = flTarget === 'theme' ? torsoY - 1 : flTarget === 'subscribe' ? torsoY : torsoY + 2;
           px(cx - 6, armY, 3, 3, p.shirt);
           px(cx - 8, armY, 2, 2, p.skin);
-          px(cx + 4, torsoY + 2, 2, 4, p.shirt);
-          px(cx + 4, torsoY + 6, 2, 1, p.skin);
+          // Bras droit : monte vers l'interrupteur derrière lui s'il appuie dessus, sinon au repos
+          if (isFlippingSwitch) {
+            px(cx + 4, torsoY - 8, 2, 11, p.shirt);
+            px(cx + 5, torsoY - 14, 3, 6, p.shirt);
+            px(cx + 6, torsoY - 16, 2, 3, p.skin);
+          } else {
+            px(cx + 4, torsoY + 2, 2, 4, p.shirt);
+            px(cx + 4, torsoY + 6, 2, 1, p.skin);
+          }
+        } else if (isFlippingSwitch) {
+          px(cx - 6, torsoY + 2, 2, 4, p.shirt);
+          px(cx - 6, torsoY + 6, 2, 1, p.skin);
+          px(cx + 4, torsoY - 8, 2, 11, p.shirt);
+          px(cx + 5, torsoY - 14, 3, 6, p.shirt);
+          px(cx + 6, torsoY - 16, 2, 3, p.skin);
         } else if (char.carry || isWriting) {
           px(cx + dir * 3, torsoY + 2, 3, 3, p.shirt);
           px(cx + dir * 5, torsoY + 2, 2, 2, p.skin);
@@ -2079,10 +2107,10 @@
         px(wallX, spotY, 2, spotH, '#fff2a6');
       }
 
-      function getOfficeOffsetY() {
+      function getOfficeCoverAlpha() {
         const t = state.officeSlide;
         const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-        return Math.round((1 - eased) * VH);
+        return 1 - eased;
       }
 
       // ============================================================
@@ -2091,11 +2119,8 @@
       function render() {
         px(0, 0, VW, VH, '#171522');
 
-        const offsetY = getOfficeOffsetY();
-        if (offsetY < VH) {
-          ctx.save();
-          ctx.translate(0, offsetY);
-
+        const coverAlpha = getOfficeCoverAlpha();
+        if (coverAlpha < 1) {
           drawOfficeRoom();
 
           const allChars = [state.js, ...state.employees].filter(Boolean);
@@ -2114,7 +2139,12 @@
           }
 
           drawCutawayWall();
-          ctx.restore();
+        }
+
+        // Cache uni couleur fond par-dessus la salle (fade out/in au clic sur le haut-parleur)
+        if (coverAlpha > 0) {
+          ctx.fillStyle = `rgba(23, 21, 34, ${coverAlpha})`;
+          ctx.fillRect(128, 0, VW - 128, VH);
         }
 
         drawPhone();
